@@ -16,7 +16,8 @@ type EchoResponse struct {
 	AdditionalIEs     []*ie.IE
 }
 
-// NewEchoResponse creates a new GTPv1 EchoResponse.
+// NewEchoResponse sets the S flag. Pass the originating request's
+// sequence as seq (TS 29.281 §§4.3.1, 5.1).
 func NewEchoResponse(seq uint16, ies ...*ie.IE) *EchoResponse {
 	e := &EchoResponse{
 		Header: NewHeader(0x32, MsgTypeEchoResponse, 0, seq, nil),
@@ -117,7 +118,7 @@ func (e *EchoResponse) UnmarshalBinary(b []byte) error {
 			e.AdditionalIEs = append(e.AdditionalIEs, i)
 		}
 	}
-	return validateMandatory(e.Header.Type, e.Header.Payload)
+	return validateMandatory(e.Header.Type, decodedIEs)
 }
 
 // MarshalLen returns the serial length of Data.

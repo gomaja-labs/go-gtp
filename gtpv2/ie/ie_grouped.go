@@ -10,22 +10,17 @@ import "sync"
 //
 // The IEs with nil value will be ignored.
 func NewGroupedIE(itype uint8, ies ...*IE) *IE {
-	i := New(itype, 0x00, make([]byte, 0))
-	for _, ie := range ies {
-		if ie == nil {
-			continue
+	i := &IE{Type: itype}
+	if len(ies) > 0 {
+		i.ChildIEs = make([]*IE, 0, len(ies))
+		for _, child := range ies {
+			if child != nil {
+				i.ChildIEs = append(i.ChildIEs, child)
+			}
 		}
-
-		serialized, err := ie.Marshal()
-		if err != nil {
-			return newErrorIE(itype, err)
-		}
-
-		i.Payload = append(i.Payload, serialized...)
-		i.ChildIEs = append(i.ChildIEs, ie)
 	}
-	i.SetLength()
-
+	// Also preserve the payload for custom types not registered with IsGrouped.
+	i.setGroupedLength()
 	return i
 }
 
@@ -126,7 +121,7 @@ func (i *IE) Remove(typ, instance uint8) {
 		if ie == nil {
 			continue
 		}
-		if ie != nil && ie.Type == typ && ie.Instance() == instance {
+		if ie.Type == typ && ie.Instance() == instance {
 			continue
 		}
 		newChildren = append(newChildren, ie)

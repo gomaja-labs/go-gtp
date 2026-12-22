@@ -105,7 +105,7 @@ func (e *EndMarker) UnmarshalBinary(b []byte) error {
 		}
 	}
 
-	return validateMandatory(e.Header.Type, e.Header.Payload)
+	return validateMandatory(e.Header.Type, ies)
 }
 
 // MarshalLen returns the serial length of Data.

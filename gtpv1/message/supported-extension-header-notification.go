@@ -111,7 +111,7 @@ func (e *SupportedExtensionHeaderNotification) UnmarshalBinary(b []byte) error {
 			e.AdditionalIEs = append(e.AdditionalIEs, i)
 		}
 	}
-	return validateMandatory(e.Header.Type, e.Header.Payload)
+	return validateMandatory(e.Header.Type, ies)
 }
 
 // MarshalLen returns the serial length of Data.

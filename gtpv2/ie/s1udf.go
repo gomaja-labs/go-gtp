@@ -103,26 +103,10 @@ func (f *S1UDataForwardingFields) MarshalTo(b []byte) error {
 	if len(b) < f.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
-	l := len(b)
-	if l < 2 {
-		return io.ErrUnexpectedEOF
-	}
-
-	b[0] = f.EPSBearerID & 0x0f
+	copy(b[2:], f.ServingGWAddress)
+	b[0] = f.EPSBearerID
 	b[1] = f.ServingGWAddressLength
-	offset := 2
-
-	if l < offset+int(f.ServingGWAddressLength) {
-		return io.ErrUnexpectedEOF
-	}
-	copy(b[offset:offset+int(f.ServingGWAddressLength)], f.ServingGWAddress)
-	offset += int(f.ServingGWAddressLength)
-
-	if l < offset+4 {
-		return io.ErrUnexpectedEOF
-	}
-	binary.BigEndian.PutUint32(b[offset:offset+4], f.ServingGWS1UTEID)
-
+	binary.BigEndian.PutUint32(b[2+len(f.ServingGWAddress):], f.ServingGWS1UTEID)
 	return nil
 }
 

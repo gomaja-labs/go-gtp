@@ -110,37 +110,15 @@ func (f *S103PDNDataForwardingInfoFields) MarshalTo(b []byte) error {
 	if len(b) < f.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
-	l := len(b)
-	if l < 2 {
-		return io.ErrUnexpectedEOF
-	}
-
+	// Either the address or the bearer IDs can alias the other field's output.
+	var address [net.IPv6len]byte
+	n := copy(address[:], f.HSGWAddressForForwarding)
+	keyOffset := 1 + n
+	copy(b[keyOffset+5:], f.EPSBearerIDs)
 	b[0] = f.HSGWAddressForForwardingLength
-	offset := 1
-
-	if l < offset+int(f.HSGWAddressForForwardingLength) {
-		return io.ErrUnexpectedEOF
-	}
-	copy(b[offset:offset+int(f.HSGWAddressForForwardingLength)], f.HSGWAddressForForwarding)
-	offset += int(f.HSGWAddressForForwardingLength)
-
-	if l < offset+4 {
-		return io.ErrUnexpectedEOF
-	}
-	binary.BigEndian.PutUint32(b[offset:offset+4], f.GREKey)
-	offset += 4
-
-	b[offset] = f.EPSBearerIDNumber
-	offset++
-
-	if l < offset+int(f.EPSBearerIDNumber) {
-		return io.ErrUnexpectedEOF
-	}
-	for _, ebi := range f.EPSBearerIDs {
-		b[offset] = ebi & 0x0f
-		offset++
-	}
-
+	copy(b[1:], address[:n])
+	binary.BigEndian.PutUint32(b[keyOffset:], f.GREKey)
+	b[keyOffset+4] = f.EPSBearerIDNumber
 	return nil
 }
 

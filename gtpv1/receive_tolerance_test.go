@@ -122,7 +122,14 @@ func TestRelayRebuildsExtensionChain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			original := bytes.Clone(raw)
 			forwarded := relayExtensions(raw, parsed)
+			if &raw[0] != &forwarded[0] {
+				t.Fatal("relay replaced the owned datagram")
+			}
+			if len(retained) == len(types) && !bytes.Equal(original, forwarded) {
+				t.Fatal("retained chain changed on wire")
+			}
 			got, err := message.ParseHeader(forwarded)
 			if err != nil {
 				t.Fatal(err)

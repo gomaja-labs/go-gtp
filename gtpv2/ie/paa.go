@@ -131,50 +131,23 @@ func (f *PDNAddressAllocationFields) MarshalTo(b []byte) error {
 	if len(b) < f.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
-	l := len(b)
-	if l < 1 {
-		return io.ErrUnexpectedEOF
-	}
-
-	b[0] = f.PDNType & 0x07
-	offset := 1
-
+	// Save IPv4 before IPv6 can overwrite it in a shifted dual-stack PAA.
 	switch f.PDNType {
 	case pdnTypeIPv4:
-		if l < offset+4 {
-			return io.ErrUnexpectedEOF
+		copy(b[1:5], f.IPv4Address.To4())
+	case pdnTypeIPv6, pdnTypeIPv4v6:
+		var v4 [net.IPv4len]byte
+		if f.PDNType == pdnTypeIPv4v6 {
+			copy(v4[:], f.IPv4Address.To4())
 		}
-
-		if f.IPv4Address != nil {
-			copy(b[offset:offset+4], f.IPv4Address.To4())
+		copy(b[2:18], f.IPv6Address.To16())
+		b[1] = f.IPv6PrefixLength
+		if f.PDNType == pdnTypeIPv4v6 {
+			copy(b[18:22], v4[:])
 		}
-
-		return nil
-	case pdnTypeIPv6:
-		if l < offset+17 {
-			return io.ErrUnexpectedEOF
-		}
-
-		b[offset] = f.IPv6PrefixLength
-		copy(b[offset+1:offset+17], f.IPv6Address.To16())
-
-		return nil
-	case pdnTypeIPv4v6:
-		if l < offset+21 {
-			return io.ErrUnexpectedEOF
-		}
-
-		b[offset] = f.IPv6PrefixLength
-		copy(b[offset+1:offset+17], f.IPv6Address.To16())
-		copy(b[offset+17:offset+21], f.IPv4Address.To4())
-
-		return nil
-	case pdnTypeNonIP, 5: // no payload
-		return nil
-	default:
-		return nil
 	}
-
+	b[0] = f.PDNType
+	return nil
 }
 
 // ParsePDNAddressAllocationFields decodes PDNAddressAllocationFields.

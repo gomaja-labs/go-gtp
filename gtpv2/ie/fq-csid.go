@@ -110,27 +110,13 @@ func (f *FullyQualifiedCSIDFields) MarshalTo(b []byte) error {
 	if len(b) < f.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
-	l := len(b)
-	if l < 1 {
-		return io.ErrUnexpectedEOF
+	copy(b[1:], f.NodeID)
+	b[0] = f.NodeIDType<<4 | f.NumberOfCSIDs
+	offset := 1 + len(f.NodeID)
+	for _, csid := range f.CSIDs {
+		binary.BigEndian.PutUint16(b[offset:], csid)
+		offset += 2
 	}
-
-	b[0] = ((f.NodeIDType << 4) & 0xf0) | (f.NumberOfCSIDs & 0x0f)
-	offset := 1
-
-	if l < offset+len(f.NodeID) {
-		return io.ErrUnexpectedEOF
-	}
-	copy(b[offset:offset+len(f.NodeID)], f.NodeID)
-	offset += len(f.NodeID)
-
-	for n, csid := range f.CSIDs {
-		if l < offset+n*2+2 {
-			break
-		}
-		binary.BigEndian.PutUint16(b[offset+n*2:offset+n*2+2], csid)
-	}
-
 	return nil
 }
 

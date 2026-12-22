@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"github.com/gomaja-labs/go-gtp/gtpv2/ie"
+	"github.com/gomaja-labs/go-gtp/internal/codec"
 	"github.com/gomaja-labs/go-gtp/utils"
 )
 
@@ -27,7 +29,9 @@ type Header struct {
 	TEID           uint32
 	SequenceNumber uint32
 	Spare          uint8
-	Payload        []byte
+	// Payload holds the received body after parsing. Typed encoders may
+	// write directly to the destination without refreshing this field.
+	Payload []byte
 	// Piggybacked is the optional second message in the datagram. Marshal sets
 	// P from this field; Length describes only the first message (TS 29.274 §5.5.1).
 	// Process this message after the enclosing message (TS 29.274 §7.7.0).
@@ -149,13 +153,54 @@ func (h *Header) MarshalTo(b []byte) error {
 	if h == nil {
 		return ErrNilMessage
 	}
-	if err := h.validate(h.Type, h.MarshalLen()); err != nil {
+	return h.marshalTo(b, h.Type, marshalPlan{size: h.MarshalLen()}, nil)
+}
+
+// Check all IE sources during the sizing pass, before any earlier IE can
+// clobber a later one. MarshalLen uses the same traversal with a nil dst.
+type marshalPlan struct {
+	size    int
+	overlap bool
+}
+
+func (p *marshalPlan) add(dst []byte, i *ie.IE) {
+	p.size += i.MarshalLen()
+	if len(dst) != 0 && !p.overlap {
+		p.overlap = i.Overlaps(dst)
+	}
+}
+
+// marshalTo frames the datagram and lets typed codecs fill the payload in
+// place. The header never retains a reference to the caller's destination.
+func (h *Header) marshalTo(b []byte, expected uint8, plan marshalPlan, encode func([]byte) error) error {
+	size := plan.size
+	if err := h.validate(expected, size); err != nil {
 		return err
 	}
-	if len(b) < h.MarshalLen() {
+	if len(b) < size {
 		return ErrTooShortToMarshal
 	}
-	h.SetLength()
+	dst := b[:size]
+	if plan.overlap || codec.Overlap(dst, h.Payload) {
+		b = make([]byte, size)
+	}
+	end := size - h.piggybackLen()
+	// Consume the secondary message before overwriting any of its borrowed
+	// bytes with the primary. The primary's sources are already protected.
+	if len(h.piggybackRaw) != 0 && h.PiggybackError != nil {
+		copy(b[end:size], h.piggybackRaw)
+	} else if h.Piggybacked != nil {
+		if err := h.Piggybacked.MarshalTo(b[end:size]); err != nil {
+			return err
+		}
+	}
+	payload := b[h.headerLen():end]
+	if encode == nil {
+		copy(payload, h.Payload)
+	} else if err := encode(payload); err != nil {
+		return err
+	}
+	h.setLength(end - fixedHeaderSize)
 	flags := h.Flags & 0xec
 	if !h.HasTEID() {
 		flags &^= 4
@@ -180,15 +225,7 @@ func (h *Header) MarshalTo(b []byte) error {
 		b[offset+3] = h.Spare & 0xf0
 	}
 	b[offset+3] |= h.rawSpare
-	end := h.headerLen() + len(h.Payload)
-	copy(b[offset+4:end], h.Payload)
-	if len(h.piggybackRaw) != 0 && h.PiggybackError != nil {
-		copy(b[end:], h.piggybackRaw)
-		return nil
-	}
-	if h.Piggybacked != nil {
-		return h.Piggybacked.MarshalTo(b[end:])
-	}
+	copy(dst, b[:size])
 	return nil
 }
 
@@ -245,17 +282,19 @@ func (h *Header) unmarshalBinary(b []byte, decode func([]byte) (Message, error),
 		}
 	}
 	end := int(h.Length) + fixedHeaderSize
-	lengthErr := &LengthError{MessageType: h.Type, TEID: h.TEID, SequenceNumber: h.SequenceNumber, Declared: end, Actual: len(b)}
+	lengthErr := func() error {
+		return &LengthError{MessageType: h.Type, TEID: h.TEID, SequenceNumber: h.SequenceNumber, Declared: end, Actual: len(b)}
+	}
 	// TS 29.274 §7.7.3: distinguish missing header bytes from inconsistent Length.
 	if end < h.headerLen() || end > len(b) {
-		return lengthErr
+		return lengthErr()
 	}
 	if h.HasTEID() != requiresTEID(h.Type) {
 		return ErrInvalidTEIDFlag
 	}
 	if h.IsPiggybacking() {
 		if len(b)-end < noTEIDHeaderSize {
-			return lengthErr
+			return lengthErr()
 		}
 		if h.Type != MsgTypeCreateSessionResponse && h.Type != MsgTypeCreateBearerResponse {
 			return ErrInvalidPiggyback
@@ -263,7 +302,7 @@ func (h *Header) unmarshalBinary(b []byte, decode func([]byte) (Message, error),
 		// TS 29.274 §7.7.3: first check the overall datagram framing.
 		secondaryEnd := end + fixedHeaderSize + int(binary.BigEndian.Uint16(b[end+2:end+4]))
 		if secondaryEnd != len(b) {
-			return lengthErr
+			return lengthErr()
 		}
 		// TS 29.274 §7.7.0: a bad secondary message cannot cost the primary.
 		if b[end]&0x10 != 0 || !validPiggyback(h.Type, b[end+1]) {
@@ -275,7 +314,7 @@ func (h *Header) unmarshalBinary(b []byte, decode func([]byte) (Message, error),
 			h.piggybackRaw = append([]byte(nil), b[end:]...)
 		}
 	} else if end != len(b) {
-		return lengthErr
+		return lengthErr()
 	}
 	h.Payload = b[h.headerLen():end]
 	return nil

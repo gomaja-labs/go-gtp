@@ -99,6 +99,16 @@ handshake. `NewUPlaneConnFromUDPConn` takes ownership of an already bound socket
 Register handlers with `AddHandler` before serving; a GTPv1 handler takes
 `gtpv1.Conn`, a peer `net.Addr` and a `message.Message`.
 
+`EchoRequest` sends a single probe. `SendEchoRequest` also returns its sequence
+number. Schedule new probes at least 60 seconds apart per path (TS 29.281
+§7.2.1). While serving, the Echo Response handler receives only replies matching
+a pending probe from that peer within five seconds. Raw writes do not register
+probes. Idle paths retain their sequence for two minutes after the last probe
+finishes. To reply manually, use `EchoResponseTo(peer, req)` with the request
+passed to the handler. It copies the sequence and uses `req.LocalIP` as the
+source when the socket reports the destination IP (TS 29.281 §4.4.3.2).
+The legacy `EchoResponse(peer)` always sends sequence zero.
+
 This [send/receive example](example_test.go) needs a peer that answers
 Echo and sends a T-PDU. `ReadFromGTP` returns the decapsulated payload, peer and
 TEID; `WriteToGTP` takes the outgoing TEID, payload and destination. Unknown TEIDs

@@ -148,6 +148,12 @@ called from outside the serving goroutine. Check the response type, Cause and
 IE errors before activating the session. Keep peer TEIDs distinct from local
 TEIDs: the connection registry indexes locally allocated receiving TEIDs.
 
+`NewSenderFTEID` reserves a local TEID. Pass the returned IE to
+`CreateSession` or `ParseCreateSession`, or register the TEID with
+`RegisterSession`. If you abandon preparation before that point, call
+`ReleaseReservedTEID(teid)`. Registration indexes the current IMSI and replaces
+the previous local TEID. Re-register the session if its IMSI changes.
+
 On the server, use `NewSession`, populate TEIDs/bearers, `RegisterSession` and
 `RespondTo` after validating the request. `ParseCreateSession` extracts supported
 fields but does not implement all conditional procedure rules. `RemoveSession`

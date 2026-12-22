@@ -29,13 +29,21 @@ import (
 // connection(=between a node to another).
 // See the docs of CreateSession, AddSession, DeleteSession methods for details.
 type Conn struct {
-	mu                 sync.Mutex
-	laddr              net.Addr
-	pktConn            net.PacketConn
-	sessionsByTEID     map[uint32]*Session
-	sessions           map[*Session]struct{}
-	reservedTEIDs      map[uint32]struct{}
-	transactions       map[transactionKey]*transaction
+	mu      sync.Mutex
+	laddr   net.Addr
+	pktConn net.PacketConn
+
+	// sessionMu protects the registry and reservations independently of
+	// transaction correlation and socket state under mu.
+	sessionMu      sync.RWMutex
+	sessionsByTEID map[uint32]*Session
+	sessionsByIMSI map[string][]*Session
+	sessions       map[*Session]sessionRegistration
+	reservedTEIDs  map[uint32]*ie.IE
+	reservedByIE   map[*ie.IE]uint32
+
+	sequenceOwners     map[uint32]int
+	transactions       map[endpoint]map[replyKey]*transaction
 	received           map[requestKey]*receivedRequest
 	replayPeers        map[string]*replayPeer
 	replayPeerOrder    list.List
@@ -69,9 +77,12 @@ func NewConn(laddr net.Addr, localIfType, counter uint8) *Conn {
 		mu:                 sync.Mutex{},
 		laddr:              laddr,
 		sessionsByTEID:     make(map[uint32]*Session),
-		sessions:           make(map[*Session]struct{}),
-		reservedTEIDs:      make(map[uint32]struct{}),
-		transactions:       make(map[transactionKey]*transaction),
+		sessionsByIMSI:     make(map[string][]*Session),
+		sessions:           make(map[*Session]sessionRegistration),
+		reservedTEIDs:      make(map[uint32]*ie.IE),
+		reservedByIE:       make(map[*ie.IE]uint32),
+		sequenceOwners:     make(map[uint32]int),
+		transactions:       make(map[endpoint]map[replyKey]*transaction),
 		received:           make(map[requestKey]*receivedRequest),
 		replayPeers:        make(map[string]*replayPeer),
 		replayWindow:       3 * time.Minute,
@@ -286,15 +297,20 @@ func (c *Conn) Close() error {
 	default:
 		close(c.closeCh)
 	}
-	for key, tx := range c.transactions {
-		tx.timer.Stop()
-		delete(c.transactions, key)
+	for _, pending := range c.transactions {
+		for _, tx := range pending {
+			c.removeTransactionLocked(tx)
+		}
 	}
 	clear(c.received)
 	clear(c.replayPeers)
 	c.replayPeerOrder.Init()
 	pc := c.pktConn
 	c.mu.Unlock()
+	c.sessionMu.Lock()
+	clear(c.reservedTEIDs)
+	clear(c.reservedByIE)
+	c.sessionMu.Unlock()
 	if pc != nil {
 		return pc.Close()
 	}
@@ -543,19 +559,10 @@ func (c *Conn) IncSequence() uint32 {
 	defer c.mu.Unlock()
 	for {
 		c.sequence = (c.sequence + 1) & 0x7fffff
-		used := false
-		for key := range c.transactions {
-			if key.seq&0x7fffff == c.sequence {
-				used = true
-				break
-			}
-		}
-		if !used {
-			break
+		if c.sequenceOwners[c.sequence] == 0 {
+			return c.sequence
 		}
 	}
-
-	return c.sequence
 }
 
 // SequenceNumber returns the current(=last used) SequenceNumber associated with Conn.
@@ -606,11 +613,17 @@ func (c *Conn) ParseCreateSession(raddr net.Addr, ies ...*ie.IE) (*Session, erro
 	if c == nil {
 		return nil, net.ErrClosed
 	}
-	// retrieve values from IEs given.
+	// A parse failure can precede the sender F-TEID in the slice. Release
+	// only reservations owned by these exact IEs, including any superseded
+	// local F-TEID. Registration consumes the selected reservation first.
+	defer c.releasePreparedTEIDs(ies)
+
 	sess := NewSession(raddr, &Subscriber{Location: &Location{}})
 	br := sess.GetDefaultBearer()
 	var err error
 	bearerIndex := 0
+	var senderIf uint8
+	haveSender := false
 	for _, i := range ies {
 		if i == nil {
 			continue
@@ -651,6 +664,11 @@ func (c *Conn) ParseCreateSession(raddr net.Addr, ies ...*ie.IE) (*Session, erro
 				return nil, err
 			}
 		case ie.FullyQualifiedTEID:
+			// TS 29.274 Table 7.2.1-1 and §7.7.10: the first instance
+			// zero is the sender, just as in CreateSessionRequest.addIE.
+			if i.Instance() == 0 && haveSender {
+				continue
+			}
 			it, err := i.InterfaceType()
 			if err != nil {
 				return nil, err
@@ -658,6 +676,13 @@ func (c *Conn) ParseCreateSession(raddr net.Addr, ies ...*ie.IE) (*Session, erro
 			teid, err := i.TEID()
 			if err != nil {
 				return nil, err
+			}
+			// A different instance on the same interface cannot replace
+			// the advertised sender in the session's interface index.
+			if i.Instance() == 0 {
+				senderIf, haveSender = it, true
+			} else if haveSender && it == senderIf {
+				continue
 			}
 			sess.AddTEID(it, teid)
 
@@ -864,9 +889,9 @@ func (c *Conn) GetSessionByTEID(teid uint32) (*Session, error) {
 	if c == nil {
 		return nil, &InvalidTEIDError{TEID: teid}
 	}
-	c.mu.Lock()
+	c.sessionMu.RLock()
 	session := c.sessionsByTEID[teid]
-	c.mu.Unlock()
+	c.sessionMu.RUnlock()
 	// TS 29.274 §§5.5.2, 4.2.2.1: the receiver allocates TEID-C;
 	// relocation can change the sender's address, including its IP family.
 	if session == nil {
@@ -880,15 +905,9 @@ func (c *Conn) GetSessionsByIMSI(imsi string) []*Session {
 	if c == nil {
 		return nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var sessions []*Session
-	for s := range c.sessions {
-		if s.IMSI == imsi {
-			sessions = append(sessions, s)
-		}
-	}
-	return sessions
+	c.sessionMu.RLock()
+	defer c.sessionMu.RUnlock()
+	return append([]*Session(nil), c.sessionsByIMSI[imsi]...)
 }
 
 // GetSessionByIMSI returns the unique session, or an error if the IMSI is ambiguous.
@@ -896,14 +915,17 @@ func (c *Conn) GetSessionByIMSI(imsi string) (*Session, error) {
 	if c == nil {
 		return nil, &UnknownIMSIError{IMSI: imsi}
 	}
-	sessions := c.GetSessionsByIMSI(imsi)
-	if len(sessions) == 0 {
+	c.sessionMu.RLock()
+	defer c.sessionMu.RUnlock()
+	sessions := c.sessionsByIMSI[imsi]
+	switch len(sessions) {
+	case 0:
 		return nil, &UnknownIMSIError{IMSI: imsi}
-	}
-	if len(sessions) > 1 {
+	case 1:
+		return sessions[0], nil
+	default:
 		return nil, ErrAmbiguousIMSI
 	}
-	return sessions[0], nil
 }
 
 // GetIMSIByTEID returns the IMSI associated with the local TEID.
@@ -918,46 +940,77 @@ func (c *Conn) GetIMSIByTEID(teid uint32) (string, error) {
 	return sess.IMSI, nil
 }
 
+// Each session has one local incoming TEID. Remember its position among the
+// subscriber's PDN connections so removal never scans unrelated sessions.
+type sessionRegistration struct {
+	teid  uint32
+	imsi  string
+	index int
+}
+
 // RegisterSession publishes the session and atomically remaps its incoming TEID.
+// The IMSI is indexed at registration. Re-register after changing it.
 func (c *Conn) RegisterSession(itei uint32, session *Session) {
-	if c == nil {
+	if c == nil || session == nil {
 		return
 	}
-	if session == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for teid, s := range c.sessionsByTEID {
-		if s == session {
-			delete(c.sessionsByTEID, teid)
-		}
-	}
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
 	if old := c.sessionsByTEID[itei]; old != nil && old != session {
-		delete(c.sessions, old)
+		c.removeSessionLocked(old)
 	}
+	reg, ok := c.sessions[session]
+	if ok && reg.imsi != session.IMSI {
+		c.removeSessionLocked(session)
+		ok = false
+	}
+	if ok {
+		delete(c.sessionsByTEID, reg.teid)
+	} else {
+		reg.imsi = session.IMSI
+		group := c.sessionsByIMSI[reg.imsi]
+		reg.index = len(group)
+		c.sessionsByIMSI[reg.imsi] = append(group, session)
+	}
+	reg.teid = itei
+	c.sessions[session] = reg
 	c.sessionsByTEID[itei] = session
-	delete(c.reservedTEIDs, itei)
-	c.sessions[session] = struct{}{}
+	c.releaseReservedLocked(itei)
 	session.AddTEID(c.localIfType, itei)
 }
 
 // RemoveSession removes only indexes that still refer to this session.
 func (c *Conn) RemoveSession(session *Session) {
-	if c == nil {
+	if c == nil || session == nil {
 		return
 	}
-	if session == nil {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	c.removeSessionLocked(session)
+}
+
+func (c *Conn) removeSessionLocked(session *Session) {
+	reg, ok := c.sessions[session]
+	if !ok {
 		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for teid, s := range c.sessionsByTEID {
-		if s == session {
-			delete(c.sessionsByTEID, teid)
-		}
 	}
 	delete(c.sessions, session)
+	delete(c.sessionsByTEID, reg.teid)
+	group := c.sessionsByIMSI[reg.imsi]
+	last := len(group) - 1
+	if last == 0 {
+		delete(c.sessionsByIMSI, reg.imsi)
+		return
+	}
+	if reg.index != last {
+		moved := group[last]
+		group[reg.index] = moved
+		r := c.sessions[moved]
+		r.index = reg.index
+		c.sessions[moved] = r
+	}
+	group[last] = nil
+	c.sessionsByIMSI[reg.imsi] = group[:last]
 }
 
 // RemoveSessionByIMSI removes all PDN connections associated with the IMSI.
@@ -965,63 +1018,73 @@ func (c *Conn) RemoveSessionByIMSI(imsi string) {
 	if c == nil {
 		return
 	}
-	for _, s := range c.GetSessionsByIMSI(imsi) {
-		c.RemoveSession(s)
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	for len(c.sessionsByIMSI[imsi]) != 0 {
+		c.removeSessionLocked(c.sessionsByIMSI[imsi][0])
 	}
 }
 
-// NewSenderFTEID creates a new F-TEID with random TEID value that is unique within Conn.
-// To ensure the uniqueness, don't create in the other way if you once use this method.
-// This is meant to be used for creating F-TEID IE only for local interface type that is
-// specified at the creation of Conn.
-//
-// Note that in the case there's a lot of Session on the Conn, it may take a long
-// time to find a new unique value.
-//
-// TODO: optimize performance...
-func (c *Conn) NewSenderFTEID(v4, v6 string) (fteidIE *ie.IE) {
+// ReleaseReservedTEID cancels a reservation from NewSenderFTEID. It is safe
+// to call repeatedly and never removes a registered session.
+func (c *Conn) ReleaseReservedTEID(teid uint32) {
+	if c == nil {
+		return
+	}
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	c.releaseReservedLocked(teid)
+}
+
+func (c *Conn) releaseReservedLocked(teid uint32) {
+	if owner := c.reservedTEIDs[teid]; owner != nil {
+		delete(c.reservedByIE, owner)
+		delete(c.reservedTEIDs, teid)
+	}
+}
+
+func (c *Conn) releasePreparedTEIDs(ies []*ie.IE) {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	for _, i := range ies {
+		if teid, ok := c.reservedByIE[i]; ok {
+			c.releaseReservedLocked(teid)
+		}
+	}
+}
+
+// NewSenderFTEID reserves a unique local TEID until RegisterSession or Close.
+// Pass the returned IE to ParseCreateSession or CreateSession to transfer
+// ownership, or call ReleaseReservedTEID if preparation is abandoned.
+func (c *Conn) NewSenderFTEID(v4, v6 string) *ie.IE {
 	if c == nil {
 		return nil
 	}
-	var teid uint32
-	for try := uint32(0); try < 0xffff; try++ {
-		const logEvery = 0xff
-		if try&logEvery == logEvery {
-			logf("Generating NewSenderFTEID crossed tries:%d", try)
-		}
-
-		t := generateRandomUint32()
-		if t == 0 {
+	for range 0xffff {
+		teid := generateRandomUint32()
+		if teid == 0 {
 			continue
 		}
-
-		// Try to mark TEID as taken. Fails if something exists
-		c.mu.Lock()
-		_, reserved := c.reservedTEIDs[t]
-		_, registered := c.sessionsByTEID[t]
-		if !reserved && !registered {
-			c.reservedTEIDs[t] = struct{}{}
+		fteid := ie.NewFullyQualifiedTEID(c.localIfType, teid, v4, v6)
+		if fteid.Err() != nil {
+			return nil
 		}
-		c.mu.Unlock()
-		if reserved || registered {
-			continue
+		c.sessionMu.Lock()
+		select {
+		case <-c.closeCh:
+			c.sessionMu.Unlock()
+			return nil
+		default:
 		}
-
-		teid = t
-		break
+		if c.reservedTEIDs[teid] == nil && c.sessionsByTEID[teid] == nil {
+			c.reservedTEIDs[teid] = fteid
+			c.reservedByIE[fteid] = teid
+			c.sessionMu.Unlock()
+			return fteid
+		}
+		c.sessionMu.Unlock()
 	}
-
-	if teid == 0 {
-		return nil
-	}
-	fteid := ie.NewFullyQualifiedTEID(c.localIfType, teid, v4, v6)
-	if fteid.Err() != nil {
-		c.mu.Lock()
-		delete(c.reservedTEIDs, teid)
-		c.mu.Unlock()
-		return nil
-	}
-	return fteid
+	return nil
 }
 
 func generateRandomUint32() uint32 {
@@ -1029,7 +1092,6 @@ func generateRandomUint32() uint32 {
 	if _, err := rand.Read(b); err != nil {
 		return 0
 	}
-
 	return binary.BigEndian.Uint32(b)
 }
 
@@ -1038,8 +1100,8 @@ func (c *Conn) Sessions() []*Session {
 	if c == nil {
 		return nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.sessionMu.RLock()
+	defer c.sessionMu.RUnlock()
 	ss := make([]*Session, 0, len(c.sessions))
 	for s := range c.sessions {
 		ss = append(ss, s)

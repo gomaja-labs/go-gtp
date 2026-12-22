@@ -234,21 +234,26 @@ func (i *IE) marshalTo(b []byte, preserving bool) error {
 	if i.Type == ExtensionHeaderTypeList && len(i.Payload) > 0xff {
 		return fmt.Errorf("IE type %d: %w", i.Type, ErrInvalidLength)
 	}
-	if len(b) < i.MarshalLen() {
+	offset := 1
+	if i.Type == ExtensionHeaderTypeList {
+		offset = 2
+	} else if !i.IsTV() {
+		offset = 3
+	}
+	if len(b) < offset+len(i.Payload) {
 		return ErrTooShortToMarshal
 	}
 
-	var offset = 1
+	// Consume a borrowed payload before writing a potentially overlapping prefix.
+	copy(b[offset:], i.Payload)
 	b[0] = i.Type
 
-	if i.Type == ExtensionHeaderTypeList {
+	switch offset {
+	case 2:
 		b[1] = uint8(i.Length)
-		offset++
-	} else if !i.IsTV() {
+	case 3:
 		binary.BigEndian.PutUint16(b[1:3], i.Length)
-		offset += 2
 	}
-	copy(b[offset:i.MarshalLen()], i.Payload)
 	if preserving {
 		return nil
 	}

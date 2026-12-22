@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+
+	"github.com/gomaja-labs/go-gtp/internal/codec"
 )
 
 // TS 24.008 §10.5.6.3 and TS 29.274 §§8.13, 8.94: NAS octets 3-z.
@@ -106,19 +108,27 @@ func (f *ProtocolConfigurationOptionsFields) MarshalTo(b []byte) error {
 	if f == nil {
 		return ErrIENotFound
 	}
-	if f.MarshalLen() > maxPCOPayloadLen {
+	n := f.MarshalLen()
+	if n > maxPCOPayloadLen {
 		return ErrInvalidLength
 	}
+	dst := b[:min(n, len(b))]
+	// A later container can borrow the output of an earlier one.
+	overlap := false
 	for _, c := range f.ProtocolOrContainers {
 		if c == nil {
 			return ErrMalformed
 		}
+		overlap = overlap || codec.Overlap(dst, c.Contents)
 	}
 	if f.ConfigurationProtocol != 0 {
 		return ErrMalformed
 	}
-	if len(b) < f.MarshalLen() {
+	if len(b) < n {
 		return ErrTooShortToMarshal
+	}
+	if overlap {
+		b = make([]byte, n)
 	}
 	b[0] = (f.ConfigurationProtocol & 0x07) | 0x80
 	offset := 1
@@ -128,7 +138,7 @@ func (f *ProtocolConfigurationOptionsFields) MarshalTo(b []byte) error {
 		}
 		offset += opt.MarshalLen()
 	}
-
+	copy(dst, b)
 	return nil
 }
 
@@ -248,12 +258,9 @@ func (c *PCOContainer) MarshalTo(b []byte) error {
 	if len(b) < c.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
+	copy(b[3:], c.Contents)
 	binary.BigEndian.PutUint16(b[0:2], c.ID)
 	b[2] = c.Length
-	if c.Length != 0 {
-		copy(b[3:], c.Contents)
-	}
-
 	return nil
 }
 
@@ -379,11 +386,19 @@ func (f *ExtendedProtocolConfigurationOptionsFields) MarshalTo(b []byte) error {
 	if f == nil {
 		return ErrIENotFound
 	}
-	if len(b) < f.MarshalLen() {
+	n := f.MarshalLen()
+	if len(b) < n {
 		return ErrTooShortToMarshal
 	}
-	if f.ConfigurationProtocol != 0 || f.Direction > PCONetworkToMS || f.MarshalLen() > 65535 {
+	if f.ConfigurationProtocol != 0 || f.Direction > PCONetworkToMS || n > 65535 {
 		return ErrMalformed
+	}
+	dst := b[:n]
+	for _, c := range f.ProtocolOrContainers {
+		if c != nil && codec.Overlap(dst, c.Contents) {
+			b = make([]byte, n)
+			break
+		}
 	}
 	b[0] = 0x80 | f.ConfigurationProtocol
 	offset := 1
@@ -405,7 +420,7 @@ func (f *ExtendedProtocolConfigurationOptionsFields) MarshalTo(b []byte) error {
 		copy(b[offset+2+width:], c.Contents)
 		offset += 2 + width + len(c.Contents)
 	}
-
+	copy(dst, b)
 	return nil
 }
 

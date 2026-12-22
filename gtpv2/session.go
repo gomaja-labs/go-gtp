@@ -5,6 +5,7 @@
 package gtpv2
 
 import (
+	"container/list"
 	"net"
 	"sync"
 	"time"
@@ -33,13 +34,13 @@ type Session struct {
 	mu            sync.Mutex
 	isActive      bool
 	*teidMap
-	*bearerMap
+	bearers map[string]*Bearer
 
 	// Messages awaiting their sequence-specific waiter.
 	pending   []pendingMessage
-	abandoned map[uint32]time.Time
+	abandoned map[uint32]*list.Element
 	// abandonedOrder lists abandoned sequences oldest first, for expiry.
-	abandonedOrder []abandonedSequence
+	abandonedOrder list.List
 	changed        chan struct{}
 
 	// peerAddr is protected by mu; getters return an address snapshot.
@@ -65,10 +66,10 @@ func NewSession(peerAddr net.Addr, sub *Subscriber) *Session {
 		peerAddr: copyAddr(peerAddr),
 
 		teidMap:    newTeidMap(),
-		bearerMap:  newBearerMap("default", NewBearer(0, "", &QoSProfile{})),
+		bearers:    map[string]*Bearer{"default": NewBearer(0, "", nil)},
 		Subscriber: sub,
 		changed:    make(chan struct{}),
-		abandoned:  make(map[uint32]time.Time),
+		abandoned:  make(map[uint32]*list.Element),
 	}
 
 	return s
@@ -189,9 +190,9 @@ func PassMessageTo(s *Session, msg message.Message) error {
 	if msg == nil || msg.GetHeader() == nil {
 		return message.ErrNilMessage
 	}
-	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
 	s.pruneLocked(now)
 	if _, ok := s.abandoned[msg.Sequence()]; ok {
 		return nil // late reply for a waiter that timed out
@@ -214,15 +215,19 @@ func (s *Session) pruneLocked(now time.Time) {
 		s.pending[0] = pendingMessage{}
 		s.pending = s.pending[1:]
 	}
-	for len(s.abandoned) > 0 && len(s.abandonedOrder) > 0 && now.Sub(s.abandonedOrder[0].at) >= pendingMessageTTL {
-		a := s.abandonedOrder[0]
-		if at, ok := s.abandoned[a.seq]; ok && at.Equal(a.at) {
-			delete(s.abandoned, a.seq)
+	for e := s.abandonedOrder.Front(); e != nil; e = s.abandonedOrder.Front() {
+		a := e.Value.(abandonedSequence)
+		if now.Sub(a.at) < pendingMessageTTL {
+			break
 		}
-		s.abandonedOrder = s.abandonedOrder[1:]
+		s.forgetLocked(a.seq)
 	}
-	if len(s.abandoned) == 0 {
-		s.abandonedOrder = nil
+}
+
+func (s *Session) forgetLocked(seq uint32) {
+	if e := s.abandoned[seq]; e != nil {
+		s.abandonedOrder.Remove(e)
+		delete(s.abandoned, seq)
 	}
 }
 
@@ -244,7 +249,7 @@ func (s *Session) takeLocked(seq uint32) (message.Message, bool) {
 // WaitMessage waits for the message with sequence number seq, leaving messages
 // of other transactions queued (TS 29.274 §7.6 permits several outstanding
 // messages on one session). After a timeout, a late reply for seq is dropped
-// when it arrives instead of occupying the queue.
+// until the record expires or is evicted by maxPendingMessages newer timeouts.
 func (s *Session) WaitMessage(seq uint32, timeout time.Duration) (message.Message, error) {
 	if s == nil {
 		return nil, &InvalidSessionError{}
@@ -252,10 +257,9 @@ func (s *Session) WaitMessage(seq uint32, timeout time.Duration) (message.Messag
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	s.mu.Lock()
-	delete(s.abandoned, seq) // a new waiter for a reused sequence
-	s.mu.Unlock()
+	s.forgetLocked(seq) // A new waiter can reuse the sequence.
 	for {
-		s.mu.Lock()
+		s.pruneLocked(time.Now())
 		if msg, ok := s.takeLocked(seq); ok {
 			s.mu.Unlock()
 			return msg, nil
@@ -264,17 +268,20 @@ func (s *Session) WaitMessage(seq uint32, timeout time.Duration) (message.Messag
 		s.mu.Unlock()
 		select {
 		case <-changed:
+			s.mu.Lock()
 		case <-timer.C:
 			s.mu.Lock()
 			defer s.mu.Unlock()
+			now := time.Now()
+			s.pruneLocked(now)
 			if msg, ok := s.takeLocked(seq); ok {
 				return msg, nil
 			}
-			// Only this Session's own timed-out waits are recorded here, never
-			// remote input, and pruneLocked expires them after pendingMessageTTL.
-			now := time.Now()
-			s.abandoned[seq] = now
-			s.abandonedOrder = append(s.abandonedOrder, abandonedSequence{seq: seq, at: now})
+			s.forgetLocked(seq)
+			if len(s.abandoned) == maxPendingMessages {
+				s.forgetLocked(s.abandonedOrder.Front().Value.(abandonedSequence).seq)
+			}
+			s.abandoned[seq] = s.abandonedOrder.PushBack(abandonedSequence{seq: seq, at: now})
 			return nil, ErrTimeout
 		}
 	}
@@ -288,7 +295,11 @@ func (s *Session) AddBearer(name string, br *Bearer) {
 	if s == nil {
 		return
 	}
-	s.bearerMap.store(name, br)
+	if br != nil {
+		s.mu.Lock()
+		s.bearers[name] = br
+		s.mu.Unlock()
+	}
 }
 
 // RemoveBearer removes a Bearer looked up by name.
@@ -296,19 +307,31 @@ func (s *Session) RemoveBearer(name string) {
 	if s == nil {
 		return
 	}
-	s.bearerMap.delete(name)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.bearers, name)
 }
 
-// RemoveBearerByEBI removes a Bearer looked up by name.
+// RemoveBearerByEBI removes only the bearer matching ebi. Keep the lookup
+// and deletion under the same lock as replacement by name.
 func (s *Session) RemoveBearerByEBI(ebi uint8) {
 	if s == nil {
 		return
 	}
-	name, err := s.LookupBearerNameByEBI(ebi)
-	if err != nil {
-		return
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if name, br := s.bearerByEBILocked(ebi); br != nil && s.bearers[name] == br {
+		delete(s.bearers, name)
 	}
-	s.bearerMap.delete(name)
+}
+
+func (s *Session) bearerByEBILocked(ebi uint8) (string, *Bearer) {
+	for name, br := range s.bearers {
+		if br.EBI == ebi {
+			return name, br
+		}
+	}
+	return "", nil
 }
 
 // GetDefaultBearer returns the default bearer.
@@ -316,22 +339,14 @@ func (s *Session) GetDefaultBearer() *Bearer {
 	if s == nil {
 		return nil
 	}
-	// it is not expected that the default bearer cannot be found.
-	bearer, ok := s.bearerMap.load("default")
-	if !ok {
-		return nil
-	}
-
-	return bearer
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bearers["default"]
 }
 
 // SetDefaultBearer sets given bearer as the default bearer.
 func (s *Session) SetDefaultBearer(bearer *Bearer) {
-	if s == nil {
-		return
-	}
-	// it is not expected that the default bearer cannot be found.
-	s.bearerMap.store("default", bearer)
+	s.AddBearer("default", bearer)
 }
 
 // LookupBearerByName looks up Bearer registered in Session by name.
@@ -339,7 +354,9 @@ func (s *Session) LookupBearerByName(name string) (*Bearer, error) {
 	if s == nil {
 		return nil, &BearerNotFoundError{}
 	}
-	if br, ok := s.bearerMap.load(name); ok {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if br := s.bearers[name]; br != nil {
 		return br, nil
 	}
 
@@ -351,19 +368,11 @@ func (s *Session) LookupBearerByEBI(ebi uint8) (*Bearer, error) {
 	if s == nil {
 		return nil, &BearerNotFoundError{}
 	}
-	var bearer *Bearer
-	s.bearerMap.rangeWithFunc(func(name, br interface{}) bool {
-		b := br.(*Bearer)
-		if ebi == b.EBI {
-			bearer = b
-			return false
-		}
-		return true
-	})
-
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, bearer := s.bearerByEBILocked(ebi)
 	if bearer == nil {
 		return nil, &BearerNotFoundError{IMSI: s.IMSI}
-
 	}
 	return bearer, nil
 }
@@ -374,21 +383,11 @@ func (s *Session) LookupBearerNameByEBI(ebi uint8) (string, error) {
 	if s == nil {
 		return "", &BearerNotFoundError{}
 	}
-	var name string
-	found := false
-	s.bearerMap.rangeWithFunc(func(n, br interface{}) bool {
-		bearer := br.(*Bearer)
-		if ebi == bearer.EBI {
-			name = n.(string)
-			found = true
-			return false
-		}
-		return true
-	})
-
-	if !found {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name, br := s.bearerByEBILocked(ebi)
+	if br == nil {
 		return "", &BearerNotFoundError{IMSI: s.IMSI}
-
 	}
 	return name, nil
 }
@@ -400,7 +399,9 @@ func (s *Session) LookupEBIByName(name string) uint8 {
 	if s == nil {
 		return 0
 	}
-	if br, ok := s.bearerMap.load(name); ok {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if br := s.bearers[name]; br != nil {
 		return br.EBI
 	}
 
@@ -414,71 +415,34 @@ func (s *Session) LookupEBIByTEID(teid uint32) uint8 {
 	if s == nil {
 		return 0
 	}
-	var ebi uint8
-	s.bearerMap.rangeWithFunc(func(name, bearer interface{}) bool {
-		br := bearer.(*Bearer)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, br := range s.bearers {
 		if teid == br.IncomingTEID() || teid == br.OutgoingTEID() {
-			ebi = br.EBI
-			return false
+			return br.EBI
 		}
-		return true
-	})
-
-	return ebi
+	}
+	return 0
 }
 
 type teidMap struct {
-	syncMap sync.Map
+	mu  sync.RWMutex
+	ids map[uint8]uint32
 }
 
-func newTeidMap() *teidMap {
-	return &teidMap{}
-}
+func newTeidMap() *teidMap { return &teidMap{ids: make(map[uint8]uint32)} }
 
 func (t *teidMap) store(ifType uint8, teid uint32) {
-	t.syncMap.Store(ifType, teid)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ids[ifType] = teid
 }
 
 func (t *teidMap) load(ifType uint8) (uint32, bool) {
-	teid, ok := t.syncMap.Load(ifType)
-	if !ok {
-		return 0, false
-	}
-
-	return teid.(uint32), true
-}
-
-type bearerMap struct {
-	syncMap sync.Map
-}
-
-func newBearerMap(name string, bearer *Bearer) *bearerMap {
-	b := &bearerMap{}
-	b.store(name, bearer)
-
-	return b
-}
-func (b *bearerMap) store(name string, bearer *Bearer) {
-	if bearer != nil {
-		b.syncMap.Store(name, bearer)
-	}
-}
-
-func (b *bearerMap) load(name string) (*Bearer, bool) {
-	bearer, ok := b.syncMap.Load(name)
-	if !ok {
-		return nil, false
-	}
-
-	return bearer.(*Bearer), true
-}
-
-func (b *bearerMap) delete(name string) {
-	b.syncMap.Delete(name)
-}
-
-func (b *bearerMap) rangeWithFunc(fn func(name, bearer interface{}) bool) {
-	b.syncMap.Range(fn)
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	teid, ok := t.ids[ifType]
+	return teid, ok
 }
 
 // Bearers returns all the bearers registered in Session.
@@ -490,11 +454,9 @@ func (s *Session) Bearers() []*Bearer {
 	defer s.mu.Unlock()
 
 	var bs []*Bearer
-	s.bearerMap.rangeWithFunc(func(k, v interface{}) bool {
-		bs = append(bs, v.(*Bearer))
-		return true
-	})
-
+	for _, br := range s.bearers {
+		bs = append(bs, br)
+	}
 	return bs
 }
 
@@ -506,11 +468,5 @@ func (s *Session) BearerCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var count int
-	s.bearerMap.rangeWithFunc(func(k, v interface{}) bool {
-		count++
-		return true
-	})
-
-	return count
+	return len(s.bearers)
 }

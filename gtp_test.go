@@ -26,6 +26,10 @@ var v0flow = struct {
 }{1, 0, 0x2143658709214355}
 
 func TestMessage(t *testing.T) {
+	// Parse exposes the received payload even when the Encode subtest is skipped.
+	echo := v2msg.NewEchoRequest(0, v2ie.NewRecovery(0x80))
+	echo.Header.Payload = []byte{0x03, 0x00, 0x01, 0x00, 0x80}
+
 	cases := []struct {
 		description string
 		structured  Message
@@ -48,7 +52,7 @@ func TestMessage(t *testing.T) {
 			},
 		}, {
 			"GTPv2 Echo Request",
-			v2msg.NewEchoRequest(0, v2ie.NewRecovery(0x80)),
+			echo,
 			[]byte{
 				0x40, 0x01, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00,
 				0x03, 0x00, 0x01, 0x00, 0x80,

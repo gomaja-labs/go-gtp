@@ -3,9 +3,10 @@ package message
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/gomaja-labs/go-gtp/gtpv1/ie"
+	"github.com/gomaja-labs/go-gtp/internal/codec"
 )
 
 func messageLen(h *Header, ies []*ie.IE) int {
@@ -21,54 +22,45 @@ func messageLen(h *Header, ies []*ie.IE) int {
 	return n
 }
 
+// Each typed caller owns the temporary slice of named and additional IEs.
+// Compact and sort that slice without changing the message's own IE lists.
 func marshalIEs(h *Header, b []byte, ies []*ie.IE) error {
 	if h == nil {
 		return ErrInvalidLength
 	}
-	if messageLen(h, ies)-8 > 65535 {
-		return ErrInvalidLength
-	}
-	if len(b) < messageLen(h, ies) {
-		return ErrTooShortToMarshal
-	}
-	// TS 29.060 §7.7.0; GSM 09.60 §7.9: ascending type order, stable repetitions.
-	ordered := make([]*ie.IE, 0, len(ies))
+	n := messageLen(h, ies)
+	ordered := ies[:0]
 	for _, i := range ies {
 		if i != nil {
-			if err := i.Err(); err != nil {
-				return err
-			}
 			ordered = append(ordered, i)
 		}
 	}
-	sort.SliceStable(ordered, func(a, b int) bool { return ordered[a].Type < ordered[b].Type })
-	p := make([]byte, messageLen(h, ordered)-(h.MarshalLen()-len(h.Payload)))
-	off := 0
-	for _, i := range ordered {
-		if err := i.MarshalTo(p[off:]); err != nil {
-			return err
-		}
-		off += i.MarshalLen()
-	}
-	if err := validateMandatory(h.Type, p); err != nil {
-		return err
-	}
-	copyHeader := *h
-	copyHeader.Payload = p
-	copyHeader.SetLength()
-	return copyHeader.MarshalTo(b)
+	// TS 29.060 §7.7.0: ascending type order, stable repetitions.
+	slices.SortStableFunc(ordered, func(a, b *ie.IE) int { return int(a.Type) - int(b.Type) })
+	return writeIEs(h, b, n, ordered, nil, true)
 }
 
 // marshalGenericIEs is structural: preserve order and received invalid contents.
 func marshalGenericIEs(h *Header, b []byte, ies []*ie.IE, received []byte) error {
-	n := messageLen(h, ies)
-	if h == nil || n-8 > 65535 {
+	return writeIEs(h, b, messageLen(h, ies), ies, received, false)
+}
+
+func writeIEs(h *Header, b []byte, n int, ies []*ie.IE, received []byte, typed bool) error {
+	if n-8 > 65535 {
 		return ErrInvalidLength
 	}
 	if len(b) < n {
 		return ErrTooShortToMarshal
 	}
-	p := make([]byte, n-(h.MarshalLen()-len(h.Payload)))
+	// Even the prefix can overwrite a borrowed IE on a shifted write.
+	dst := b[:n]
+	if h.overlaps(dst) || codec.Overlap(dst, received) || overlapsIEs(dst, ies) {
+		b = make([]byte, n)
+	}
+	if err := h.marshalPrefix(b, received, n); err != nil {
+		return err
+	}
+	payload := b[h.MarshalLen()-len(h.Payload) : n]
 	off := 0
 	for _, i := range ies {
 		if i == nil {
@@ -76,19 +68,31 @@ func marshalGenericIEs(h *Header, b []byte, ies []*ie.IE, received []byte) error
 		}
 		var err error
 		if received == nil {
-			err = i.MarshalTo(p[off:])
+			err = i.MarshalTo(payload[off:])
 		} else {
-			err = i.MarshalToLossless(p[off:])
+			err = i.MarshalToLossless(payload[off:])
 		}
 		if err != nil {
 			return err
 		}
 		off += i.MarshalLen()
 	}
-	copyHeader := *h
-	copyHeader.Payload = p
-	copyHeader.SetLength()
-	return copyHeader.marshalTo(b, received)
+	if typed {
+		if err := validateMandatory(h.Type, ies); err != nil {
+			return err
+		}
+	}
+	copy(dst, b[:n])
+	return nil
+}
+
+func overlapsIEs(dst []byte, ies []*ie.IE) bool {
+	for _, i := range ies {
+		if i != nil && codec.Overlap(dst, i.Payload) {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrIEOutOfSequence identifies descending IE types in a typed message.
@@ -117,22 +121,21 @@ func isIEContentError(err error) bool {
 	return errors.As(err, &invalid)
 }
 
-func validateMandatory(typ uint8, p []byte) error {
-	ies, err := ie.ParseMultiIEs(p)
-	if err != nil {
-		return err
-	}
-	values := map[uint8][]*ie.IE{}
-	for _, i := range ies {
-		values[i.Type] = append(values[i.Type], i)
-	}
-	var mandatory []*ie.IE
+func validateMandatory(typ uint8, ies []*ie.IE) error {
+	// At most five mandatory occurrences are modeled. Find them in the
+	// decoded slice without building a map of every optional IE.
+	mandatory := make([]*ie.IE, 0, 5)
 	require := func(t uint8, n int) error {
-		if len(values[t]) < n {
-			return fmt.Errorf("message %d IE %d: %w", typ, t, ErrMissingIE)
+		for _, i := range ies {
+			if i.Type == t {
+				mandatory = append(mandatory, i)
+				n--
+				if n == 0 {
+					return nil
+				}
+			}
 		}
-		mandatory = append(mandatory, values[t][:n]...)
-		return nil
+		return fmt.Errorf("message %d IE %d: %w", typ, t, ErrMissingIE)
 	}
 	var needed []uint8
 	// TS 29.060 §7 Tables 3–12; TS 29.281 §§7.2.2, 7.2.3, 7.3.1;
@@ -161,10 +164,13 @@ func validateMandatory(typ uint8, p []byte) error {
 	}
 	// TS 29.060 §§11.1, 11.1.5–11.1.7; GSM 09.60 §§10.1, 10.1.5–10.1.7:
 	// complete all presence checks before checking mandatory contents.
-	occurrences := map[uint8]int{}
-	for _, i := range mandatory {
-		occurrence := occurrences[i.Type]
-		occurrences[i.Type]++
+	occurrence := 0
+	for j, i := range mandatory {
+		if j > 0 && mandatory[j-1].Type == i.Type {
+			occurrence++
+		} else {
+			occurrence = 0
+		}
 		if err := i.Err(); err != nil {
 			return &InvalidIEError{Type: i.Type, Occurrence: occurrence, Err: err}
 		}

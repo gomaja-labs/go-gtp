@@ -100,15 +100,10 @@ func (p *PCOPPP) MarshalTo(b []byte) error {
 	if len(b) < p.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
-	if len(b) < 4 {
-		return io.ErrUnexpectedEOF
-	}
+	copy(b[4:], p.Payload)
 	b[0] = p.Code
 	b[1] = p.Identifier
 	binary.BigEndian.PutUint16(b[2:4], p.Length)
-
-	copy(b[4:], p.Payload)
-
 	return nil
 }
 
@@ -316,17 +311,9 @@ func (c *CHAPFields) MarshalTo(b []byte) error {
 	if l < 2 {
 		return io.ErrUnexpectedEOF
 	}
+	copy(b[1:], c.Value)
 	b[0] = c.ValueSize
-	offset := 1
-
-	if l < offset+int(c.ValueSize) {
-		return io.ErrUnexpectedEOF
-	}
-	copy(b[offset:offset+int(c.ValueSize)], c.Value)
-	offset += int(c.ValueSize)
-
-	copy(b[offset:], c.Name)
-
+	copy(b[1+len(c.Value):], c.Name)
 	return nil
 }
 
@@ -475,14 +462,9 @@ func (o *IPCPOption) MarshalTo(b []byte) error {
 	if len(b) < o.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
-	if len(b) < 2 {
-		return io.ErrUnexpectedEOF
-	}
+	copy(b[2:], o.Payload)
 	b[0] = o.Type
 	b[1] = o.Length
-
-	copy(b[2:], o.Payload)
-
 	return nil
 }
 

@@ -88,18 +88,8 @@ func (f *RANNASCauseFields) MarshalTo(b []byte) error {
 	if len(b) < f.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
-	l := len(b)
-	if l < 1 {
-		return io.ErrUnexpectedEOF
-	}
-
-	b[0] = ((f.ProtocolType & 0x0f) << 4) | (f.CauseType & 0x0f)
-
-	if l < 1+len(f.Cause) {
-		return io.ErrUnexpectedEOF
-	}
 	copy(b[1:], f.Cause)
-
+	b[0] = f.ProtocolType<<4 | f.CauseType
 	return nil
 }
 

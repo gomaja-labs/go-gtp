@@ -110,119 +110,115 @@ func (c *CreateSessionRequest) MarshalTo(b []byte) error {
 	if c == nil || c.Header == nil {
 		return ErrNilMessage
 	}
-	if err := c.Header.validate(MsgTypeCreateSessionRequest, c.MarshalLen()); err != nil {
-		return err
-	}
-	if len(b) < c.MarshalLen() {
-		return ErrTooShortToMarshal
-	}
-	c.Header.Payload = nil
-	c.Header.Payload = make([]byte, c.MarshalLen()-c.Header.MarshalLen())
+	return c.Header.marshalTo(b, MsgTypeCreateSessionRequest, c.marshalPlan(b), c.marshalIEs)
+}
+
+func (c *CreateSessionRequest) marshalIEs(payload []byte) error {
 	offset := 0
 	if i := c.IMSI; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "IMSI", iePair{ie.IMSI, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "IMSI", iePair{ie.IMSI, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.MSISDN; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "MSISDN", iePair{ie.MSISDN, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "MSISDN", iePair{ie.MSISDN, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.MEI; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "MEI", iePair{ie.MobileEquipmentIdentity, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "MEI", iePair{ie.MobileEquipmentIdentity, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.ULI; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "ULI", iePair{ie.UserLocationInformation, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "ULI", iePair{ie.UserLocationInformation, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.ServingNetwork; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "ServingNetwork", iePair{ie.ServingNetwork, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "ServingNetwork", iePair{ie.ServingNetwork, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.RATType; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "RATType", iePair{ie.RATType, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "RATType", iePair{ie.RATType, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.IndicationFlags; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "IndicationFlags", iePair{ie.Indication, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "IndicationFlags", iePair{ie.Indication, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.SenderFTEIDC; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "SenderFTEIDC", iePair{ie.FullyQualifiedTEID, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "SenderFTEIDC", iePair{ie.FullyQualifiedTEID, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.PGWS5S8FTEIDC; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "PGWS5S8FTEIDC", iePair{ie.FullyQualifiedTEID, 1}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "PGWS5S8FTEIDC", iePair{ie.FullyQualifiedTEID, 1}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.APN; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "APN", iePair{ie.AccessPointName, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "APN", iePair{ie.AccessPointName, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.SelectionMode; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "SelectionMode", iePair{ie.SelectionMode, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "SelectionMode", iePair{ie.SelectionMode, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.PDNType; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "PDNType", iePair{ie.PDNType, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "PDNType", iePair{ie.PDNType, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.PAA; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "PAA", iePair{ie.PDNAddressAllocation, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "PAA", iePair{ie.PDNAddressAllocation, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.APNRestriction; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "APNRestriction", iePair{ie.APNRestriction, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "APNRestriction", iePair{ie.APNRestriction, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.AMBR; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "AMBR", iePair{ie.AggregateMaximumBitRate, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "AMBR", iePair{ie.AggregateMaximumBitRate, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.LinkedEBI; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "LinkedEBI", iePair{ie.EPSBearerID, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "LinkedEBI", iePair{ie.EPSBearerID, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.TWMI; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "TWMI", iePair{ie.TrustedWLANModeIndication, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "TWMI", iePair{ie.TrustedWLANModeIndication, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.PCO; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "PCO", iePair{ie.ProtocolConfigurationOptions, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "PCO", iePair{ie.ProtocolConfigurationOptions, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
@@ -231,7 +227,7 @@ func (c *CreateSessionRequest) MarshalTo(b []byte) error {
 		if i == nil {
 			continue
 		}
-		if err := marshalNamedIE(i, c.Payload[offset:], "BearerContextsToBeCreated", iePair{ie.BearerContext, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "BearerContextsToBeCreated", iePair{ie.BearerContext, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
@@ -240,145 +236,145 @@ func (c *CreateSessionRequest) MarshalTo(b []byte) error {
 		if i == nil {
 			continue
 		}
-		if err := marshalNamedIE(i, c.Payload[offset:], "BearerContextsToBeRemoved", iePair{ie.BearerContext, 1}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "BearerContextsToBeRemoved", iePair{ie.BearerContext, 1}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.TraceInformation; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "TraceInformation", iePair{ie.TraceInformation, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "TraceInformation", iePair{ie.TraceInformation, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.Recovery; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "Recovery", iePair{ie.Recovery, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "Recovery", iePair{ie.Recovery, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.MMEFQCSID; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "MMEFQCSID", iePair{ie.FullyQualifiedCSID, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "MMEFQCSID", iePair{ie.FullyQualifiedCSID, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.SGWFQCSID; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "SGWFQCSID", iePair{ie.FullyQualifiedCSID, 1}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "SGWFQCSID", iePair{ie.FullyQualifiedCSID, 1}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.EPDGFQCSID; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "EPDGFQCSID", iePair{ie.FullyQualifiedCSID, 2}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "EPDGFQCSID", iePair{ie.FullyQualifiedCSID, 2}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.TWANFQCSID; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "TWANFQCSID", iePair{ie.FullyQualifiedCSID, 3}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "TWANFQCSID", iePair{ie.FullyQualifiedCSID, 3}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.UETimeZone; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "UETimeZone", iePair{ie.UETimeZone, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "UETimeZone", iePair{ie.UETimeZone, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.UCI; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "UCI", iePair{ie.UserCSGInformation, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "UCI", iePair{ie.UserCSGInformation, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.ChargingCharacteristics; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "ChargingCharacteristics", iePair{ie.ChargingCharacteristics, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "ChargingCharacteristics", iePair{ie.ChargingCharacteristics, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.MMESGSNLDN; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "MMESGSNLDN", iePair{ie.LocalDistinguishedName, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "MMESGSNLDN", iePair{ie.LocalDistinguishedName, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.SGWLDN; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "SGWLDN", iePair{ie.LocalDistinguishedName, 1}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "SGWLDN", iePair{ie.LocalDistinguishedName, 1}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.EPDGLDN; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "EPDGLDN", iePair{ie.LocalDistinguishedName, 2}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "EPDGLDN", iePair{ie.LocalDistinguishedName, 2}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.TWANLDN; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "TWANLDN", iePair{ie.LocalDistinguishedName, 3}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "TWANLDN", iePair{ie.LocalDistinguishedName, 3}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.SignallingPriorityIndication; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "SignallingPriorityIndication", iePair{ie.SignallingPriorityIndication, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "SignallingPriorityIndication", iePair{ie.SignallingPriorityIndication, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.UELocalIPAddress; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "UELocalIPAddress", iePair{ie.IPAddress, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "UELocalIPAddress", iePair{ie.IPAddress, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.UEUDPPort; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "UEUDPPort", iePair{ie.PortNumber, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "UEUDPPort", iePair{ie.PortNumber, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.APCO; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "APCO", iePair{ie.AdditionalProtocolConfigurationOptions, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "APCO", iePair{ie.AdditionalProtocolConfigurationOptions, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.HeNBLocalIPAddress; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "HeNBLocalIPAddress", iePair{ie.IPAddress, 1}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "HeNBLocalIPAddress", iePair{ie.IPAddress, 1}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.HeNBUDPPort; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "HeNBUDPPort", iePair{ie.PortNumber, 1}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "HeNBUDPPort", iePair{ie.PortNumber, 1}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.MMESGSNIdentifier; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "MMESGSNIdentifier", iePair{ie.IPAddress, 2}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "MMESGSNIdentifier", iePair{ie.IPAddress, 2}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.TWANIdentifier; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "TWANIdentifier", iePair{ie.TWANIdentifier, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "TWANIdentifier", iePair{ie.TWANIdentifier, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.EPDGIPAddress; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "EPDGIPAddress", iePair{ie.IPAddress, 3}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "EPDGIPAddress", iePair{ie.IPAddress, 3}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.CNOperatorSelectionEntity; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "CNOperatorSelectionEntity", iePair{ie.CNOperatorSelectionEntity, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "CNOperatorSelectionEntity", iePair{ie.CNOperatorSelectionEntity, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
@@ -387,55 +383,55 @@ func (c *CreateSessionRequest) MarshalTo(b []byte) error {
 		if i == nil {
 			continue
 		}
-		if err := marshalNamedIE(i, c.Payload[offset:], "PresenceReportingAreaInformation", iePair{ie.PresenceReportingAreaInformation, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "PresenceReportingAreaInformation", iePair{ie.PresenceReportingAreaInformation, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.MMESGSNOverloadControlInformation; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "MMESGSNOverloadControlInformation", iePair{ie.OverloadControlInformation, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "MMESGSNOverloadControlInformation", iePair{ie.OverloadControlInformation, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.SGWOverloadControlInformation; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "SGWOverloadControlInformation", iePair{ie.OverloadControlInformation, 1}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "SGWOverloadControlInformation", iePair{ie.OverloadControlInformation, 1}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.TWANePDGOverloadControlInformation; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "TWANePDGOverloadControlInformation", iePair{ie.OverloadControlInformation, 2}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "TWANePDGOverloadControlInformation", iePair{ie.OverloadControlInformation, 2}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.OriginationTimeStamp; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "OriginationTimeStamp", iePair{ie.MillisecondTimeStamp, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "OriginationTimeStamp", iePair{ie.MillisecondTimeStamp, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.MaximumWaitTime; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "MaximumWaitTime", iePair{ie.IntegerNumber, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "MaximumWaitTime", iePair{ie.IntegerNumber, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.WLANLocationInformation; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "WLANLocationInformation", iePair{ie.TWANIdentifier, 1}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "WLANLocationInformation", iePair{ie.TWANIdentifier, 1}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.WLANLocationTimeStamp; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "WLANLocationTimeStamp", iePair{ie.TWANIdentifierTimestamp, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "WLANLocationTimeStamp", iePair{ie.TWANIdentifierTimestamp, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.NBIFOMContainer; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "NBIFOMContainer", iePair{ie.FContainer, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "NBIFOMContainer", iePair{ie.FContainer, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
@@ -444,55 +440,55 @@ func (c *CreateSessionRequest) MarshalTo(b []byte) error {
 		if i == nil {
 			continue
 		}
-		if err := marshalNamedIE(i, c.Payload[offset:], "RemoteUEContextConnected", iePair{ie.RemoteUEContext, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "RemoteUEContextConnected", iePair{ie.RemoteUEContext, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.TGPPAAAServerIdentifier; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "TGPPAAAServerIdentifier", iePair{ie.NodeIdentifier, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "TGPPAAAServerIdentifier", iePair{ie.NodeIdentifier, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.EPCO; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "EPCO", iePair{ie.ExtendedProtocolConfigurationOptions, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "EPCO", iePair{ie.ExtendedProtocolConfigurationOptions, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.ServingPLMNRateControl; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "ServingPLMNRateControl", iePair{ie.ServingPLMNRateControl, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "ServingPLMNRateControl", iePair{ie.ServingPLMNRateControl, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.MOExceptionDataCounter; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "MOExceptionDataCounter", iePair{ie.Counter, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "MOExceptionDataCounter", iePair{ie.Counter, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.UETCPPort; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "UETCPPort", iePair{ie.PortNumber, 2}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "UETCPPort", iePair{ie.PortNumber, 2}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.MappedUEUsageType; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "MappedUEUsageType", iePair{ie.MappedUEUsageType, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "MappedUEUsageType", iePair{ie.MappedUEUsageType, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.ULIForSGW; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "ULIForSGW", iePair{ie.UserLocationInformation, 1}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "ULIForSGW", iePair{ie.UserLocationInformation, 1}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.SGWUNodeName; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "SGWUNodeName", iePair{ie.FullyQualifiedDomainName, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "SGWUNodeName", iePair{ie.FullyQualifiedDomainName, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
@@ -501,25 +497,25 @@ func (c *CreateSessionRequest) MarshalTo(b []byte) error {
 		if i == nil {
 			continue
 		}
-		if err := marshalNamedIE(i, c.Payload[offset:], "SecondaryRATUsageDataReport", iePair{ie.SecondaryRATUsageDataReport, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "SecondaryRATUsageDataReport", iePair{ie.SecondaryRATUsageDataReport, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.UPFunctionSelectionIndicationFlags; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "UPFunctionSelectionIndicationFlags", iePair{ie.UPFunctionSelectionIndicationFlags, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "UPFunctionSelectionIndicationFlags", iePair{ie.UPFunctionSelectionIndicationFlags, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.APNRateControlStatus; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "APNRateControlStatus", iePair{ie.APNRateControlStatus, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "APNRateControlStatus", iePair{ie.APNRateControlStatus, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := c.PrivateExtension; i != nil {
-		if err := marshalNamedIE(i, c.Payload[offset:], "PrivateExtension", iePair{ie.PrivateExtension, 255}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "PrivateExtension", iePair{ie.PrivateExtension, 255}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
@@ -528,13 +524,12 @@ func (c *CreateSessionRequest) MarshalTo(b []byte) error {
 		if i == nil {
 			continue
 		}
-		if err := i.MarshalTo(c.Payload[offset:]); err != nil {
+		if err := i.MarshalTo(payload[offset:]); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
-	c.Header.SetLength()
-	return c.Header.MarshalTo(b)
+	return nil
 }
 
 // ParseCreateSessionRequest decodes given bytes as CreateSessionRequest.
@@ -572,221 +567,225 @@ func (c *CreateSessionRequest) UnmarshalBinary(b []byte) error {
 
 // MarshalLen returns the serial length in int.
 func (c *CreateSessionRequest) MarshalLen() int {
+	return c.marshalPlan(nil).size
+}
+
+func (c *CreateSessionRequest) marshalPlan(dst []byte) marshalPlan {
 	if c == nil || c.Header == nil {
-		return 0
+		return marshalPlan{}
 	}
-	l := c.Header.MarshalLen() - len(c.Header.Payload)
+	plan := marshalPlan{size: c.Header.MarshalLen() - len(c.Header.Payload)}
 	if i := c.IMSI; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.MSISDN; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.MEI; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.ULI; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.ServingNetwork; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.RATType; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.IndicationFlags; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.SenderFTEIDC; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.PGWS5S8FTEIDC; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.APN; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.SelectionMode; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.PDNType; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.PAA; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.APNRestriction; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.AMBR; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.LinkedEBI; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.TWMI; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.PCO; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	for _, i := range c.BearerContextsToBeCreated {
 		if i != nil {
-			l += i.MarshalLen()
+			plan.add(dst, i)
 		}
 	}
 	for _, i := range c.BearerContextsToBeRemoved {
 		if i != nil {
-			l += i.MarshalLen()
+			plan.add(dst, i)
 		}
 	}
 	if i := c.TraceInformation; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.Recovery; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.MMEFQCSID; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.SGWFQCSID; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.EPDGFQCSID; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.TWANFQCSID; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.UETimeZone; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.UCI; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.ChargingCharacteristics; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.MMESGSNLDN; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.SGWLDN; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.EPDGLDN; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.TWANLDN; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.SignallingPriorityIndication; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.UELocalIPAddress; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.UEUDPPort; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.APCO; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.HeNBLocalIPAddress; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.HeNBUDPPort; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.MMESGSNIdentifier; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.TWANIdentifier; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.EPDGIPAddress; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.CNOperatorSelectionEntity; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	for _, i := range c.PresenceReportingAreaInformation {
 		if i != nil {
-			l += i.MarshalLen()
+			plan.add(dst, i)
 		}
 	}
 	if i := c.MMESGSNOverloadControlInformation; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.SGWOverloadControlInformation; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.TWANePDGOverloadControlInformation; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.OriginationTimeStamp; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.MaximumWaitTime; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.WLANLocationInformation; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.WLANLocationTimeStamp; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.NBIFOMContainer; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	for _, i := range c.RemoteUEContextConnected {
 		if i != nil {
-			l += i.MarshalLen()
+			plan.add(dst, i)
 		}
 	}
 	if i := c.TGPPAAAServerIdentifier; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.EPCO; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.ServingPLMNRateControl; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.MOExceptionDataCounter; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.UETCPPort; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.MappedUEUsageType; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.ULIForSGW; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.SGWUNodeName; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	for _, i := range c.SecondaryRATUsageDataReport {
 		if i != nil {
-			l += i.MarshalLen()
+			plan.add(dst, i)
 		}
 	}
 	if i := c.UPFunctionSelectionIndicationFlags; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.APNRateControlStatus; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := c.PrivateExtension; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	for _, i := range c.AdditionalIEs {
 		if i != nil {
-			l += i.MarshalLen()
+			plan.add(dst, i)
 		}
 	}
-	return l
+	return plan
 }
 
 // SetLength sets the length in Length field.

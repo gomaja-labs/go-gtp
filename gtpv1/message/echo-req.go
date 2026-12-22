@@ -5,17 +5,23 @@
 package message
 
 import (
+	"net"
+
 	"github.com/gomaja-labs/go-gtp/gtpv1/ie"
 )
 
 // EchoRequest is a EchoRequest Header and its IEs above.
 type EchoRequest struct {
 	*Header
+	// LocalIP is the destination of a request received by UPlaneConn when
+	// available. It is local metadata and is never encoded.
+	LocalIP           net.IP
 	PrivateExtensions []*ie.IE
 	AdditionalIEs     []*ie.IE
 }
 
-// NewEchoRequest creates a new GTP.
+// NewEchoRequest sets the S flag and the caller's path sequence
+// (TS 29.281 §§4.3.1, 5.1).
 func NewEchoRequest(seq uint16, ies ...*ie.IE) *EchoRequest {
 	e := &EchoRequest{
 		Header: NewHeader(0x32, MsgTypeEchoRequest, 0, seq, nil),
@@ -105,7 +111,7 @@ func (e *EchoRequest) UnmarshalBinary(b []byte) error {
 		}
 	}
 
-	return validateMandatory(e.Header.Type, e.Header.Payload)
+	return validateMandatory(e.Header.Type, ies)
 }
 
 // MarshalLen returns the serial length of Data.

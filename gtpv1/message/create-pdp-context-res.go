@@ -423,7 +423,7 @@ func (c *CreatePDPContextResponse) UnmarshalBinary(b []byte) error {
 		}
 	}
 
-	return validateMandatory(c.Header.Type, c.Header.Payload)
+	return validateMandatory(c.Header.Type, ies)
 }
 
 // MarshalLen returns the serial length of Data.
