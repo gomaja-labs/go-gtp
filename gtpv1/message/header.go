@@ -7,6 +7,8 @@ package message
 import (
 	"encoding/binary"
 	"fmt"
+
+	"github.com/gomaja-labs/go-gtp/internal/codec"
 )
 
 // Header is a GTPv1 common header.
@@ -70,11 +72,33 @@ func (h *Header) Marshal() ([]byte, error) {
 
 // MarshalTo puts the byte sequence in the byte array given as b.
 func (h *Header) MarshalTo(b []byte) error {
-	return h.marshalTo(b, nil)
+	n := h.MarshalLen()
+	dst := b
+	if h != nil && n <= len(b) && n-8 <= 65535 && h.overlaps(b[:n]) {
+		b = make([]byte, n)
+	}
+	if err := h.marshalPrefix(b, nil, n); err != nil {
+		return err
+	}
+	copy(b[n-len(h.Payload):n], h.Payload)
+	copy(dst, b[:n])
+	return nil
 }
 
-// marshalTo preserves received spare and unused fields only for Generic replay.
-func (h *Header) marshalTo(b, received []byte) error {
+func (h *Header) overlaps(dst []byte) bool {
+	if codec.Overlap(dst, h.Payload) {
+		return true
+	}
+	for _, ext := range h.ExtensionHeaders {
+		if ext != nil && codec.Overlap(dst, ext.Content) {
+			return true
+		}
+	}
+	return false
+}
+
+// marshalPrefix writes only the header, preserving received spare and unused fields on Generic replay.
+func (h *Header) marshalPrefix(b, received []byte, n int) error {
 	if h == nil {
 		return ErrInvalidLength
 	}
@@ -85,17 +109,15 @@ func (h *Header) marshalTo(b, received []byte) error {
 	if h.Flags>>5 != 1 || h.Flags&0x10 == 0 {
 		return ErrInvalidMessageType
 	}
-	if h.MarshalLen()-8 > 65535 {
+	if n-8 > 65535 {
 		return ErrInvalidLength
 	}
 	if err := h.validateChain(received); err != nil {
 		return err
 	}
-	n := h.MarshalLen()
 	if len(b) < n {
 		return ErrTooShortToMarshal
 	}
-	clear(b[:n])
 	b[0] = h.Flags & 0xf7
 	if received != nil {
 		b[0] = h.Flags
@@ -108,6 +130,8 @@ func (h *Header) marshalTo(b, received []byte) error {
 	if h.Flags&7 != 0 {
 		if len(received) >= 12 {
 			copy(b[8:12], received[8:12])
+		} else {
+			clear(b[8:12])
 		}
 		if h.HasSequence() {
 			binary.BigEndian.PutUint16(b[off:off+2], h.SequenceNumber)
@@ -128,7 +152,6 @@ func (h *Header) marshalTo(b, received []byte) error {
 			off += eh.MarshalLen()
 		}
 	}
-	copy(b[off:n], h.Payload)
 	return nil
 }
 

@@ -49,9 +49,7 @@ func (g *Generic) MarshalTo(b []byte) error {
 	if g == nil || g.Header == nil {
 		return ErrInvalidLength
 	}
-	ies := []*ie.IE{}
-	ies = append(ies, g.IEs...)
-	return marshalGenericIEs(g.Header, b, ies, g.receivedHeader)
+	return marshalGenericIEs(g.Header, b, g.IEs, g.receivedHeader)
 }
 
 // ParseGeneric decodes a given byte sequence as a Generic.
@@ -89,9 +87,7 @@ func (g *Generic) MarshalLen() int {
 	if g == nil || g.Header == nil {
 		return 0
 	}
-	ies := []*ie.IE{}
-	ies = append(ies, g.IEs...)
-	return messageLen(g.Header, ies)
+	return messageLen(g.Header, g.IEs)
 }
 
 // SetLength sets the length in Length field.

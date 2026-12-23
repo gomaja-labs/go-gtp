@@ -132,6 +132,8 @@ type pktConn6 struct {
 
 	// udpConn is the UDPConn used as underlying transport.
 	udpConn *net.UDPConn
+	// IPv4 control messages for mapped destinations on the same socket.
+	mapped *ipv4.PacketConn
 
 	*ipv6.PacketConn
 }
@@ -246,7 +248,7 @@ func newPktConnFromUDPConn(conn *net.UDPConn, ip net.IP) (pktConn, error) {
 		if err := receiveDst6(pc); err != nil {
 			logf("GTP-U destination addresses unavailable on %s: %v", conn.LocalAddr(), err)
 		}
-		return pktConn6{mu: &sync.Mutex{}, udpConn: conn, PacketConn: pc}, nil
+		return pktConn6{mu: &sync.Mutex{}, udpConn: conn, mapped: ipv4.NewPacketConn(conn), PacketConn: pc}, nil
 	}
 	return nil, fmt.Errorf("laddr must refer to an IP address")
 }
@@ -268,7 +270,8 @@ type UPlaneConn struct {
 	readDeadline        time.Time
 	readDeadlineChanged chan struct{}
 
-	relayMap map[uint32]*peer
+	relayMap  map[uint32]*peer
+	echoPaths map[string]*echoPath
 
 	errIndEnabled bool
 
@@ -290,6 +293,7 @@ func NewUPlaneConn(laddr net.Addr) *UPlaneConn {
 		iteiMap:       newiteiMap(),
 		laddr:         laddr,
 
+		echoPaths:           make(map[string]*echoPath),
 		tpduCh:              make(chan *tpduSet, 64),
 		closeCh:             make(chan struct{}),
 		readDeadlineChanged: make(chan struct{}),
@@ -353,9 +357,10 @@ func DialUPlane(ctx context.Context, laddr, raddr net.Addr) (result *UPlaneConn,
 			_ = u.Close()
 		}
 	}()
+	u.echoPaths[remote.String()] = &echoPath{last: uint16(generateRandomUint32()), pending: make(map[uint16]*echoProbe)}
 	stop := context.AfterFunc(ctx, func() { _ = u.Close() })
 	defer stop()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(echoResponseWindow)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
@@ -363,13 +368,8 @@ func DialUPlane(ctx context.Context, laddr, raddr net.Addr) (result *UPlaneConn,
 		return nil, err
 	}
 	// TS 29.281 §§7.2.1–7.2.2: only the requested peer's matching sequence is a response.
-	seq := uint16(generateRandomUint32())
-	request := message.NewEchoRequest(seq)
-	raw, err := request.Marshal()
+	seq, err := u.SendEchoRequest(remote)
 	if err != nil {
-		return nil, err
-	}
-	if _, err = u.WriteTo(raw, remote); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -388,12 +388,11 @@ func DialUPlane(ctx context.Context, laddr, raddr net.Addr) (result *UPlaneConn,
 		if !ok || peer.Port != remote.Port || !peer.IP.Equal(remote.IP) || peer.Zone != remote.Zone {
 			continue
 		}
-		raw := append([]byte(nil), buf[:n]...)
-		msg, err := message.Parse(raw)
+		msg, err := message.Parse(buf[:n])
 		if err != nil {
 			continue
 		}
-		if _, ok := msg.(*message.EchoResponse); !ok || msg.Sequence() != seq {
+		if _, ok := msg.(*message.EchoResponse); !ok || !msg.GetHeader().HasSequence() || msg.Sequence() != seq || !u.completeEcho(peer, seq) {
 			continue
 		}
 		if err := u.pktConn.SetReadDeadline(time.Time{}); err != nil {
@@ -499,18 +498,23 @@ func (u *UPlaneConn) serveLoop(ctx context.Context) error {
 			}
 			return fmt.Errorf("error reading from UPlaneConn: %w", err)
 		}
-		// Validate before any indexing, including the relay fast path (TS 29.281 §§5.1, 9.1).
-		raw := append([]byte(nil), buf[:n]...)
+		// Only a synchronous relay can borrow the receive buffer. Handlers
+		// and the payload queue may retain the decoded datagram after return.
+		raw := buf[:n]
+		var relay *peer
+		if n >= 8 && raw[1] == message.MsgTypeTPDU {
+			u.mu.Lock()
+			relay = u.relayMap[binary.BigEndian.Uint32(raw[4:8])]
+			u.mu.Unlock()
+		}
+		if relay == nil {
+			raw = append([]byte(nil), raw...)
+		}
+		// Validate the entire frame before forwarding (TS 29.281 §§5.1, 9.1).
 		msg, err := message.Parse(raw)
 		if err != nil {
 			logf("error parsing GTP: %v", err)
 			continue
-		}
-		var relay *peer
-		if msg.MessageType() == message.MsgTypeTPDU {
-			u.mu.Lock()
-			relay = u.relayMap[msg.TEID()]
-			u.mu.Unlock()
 		}
 		if handled, err := u.checkExtensionsForRole(raddr, msg, dst, relay != nil); handled {
 			if err != nil {
@@ -653,6 +657,18 @@ func (u *UPlaneConn) Close() error {
 	u.closeOnce.Do(func() {
 		u.mu.Lock()
 		close(u.closeCh)
+		for _, path := range u.echoPaths {
+			if path.idle != nil {
+				path.idle.Stop()
+			}
+			for _, probe := range path.pending {
+				if probe.timer != nil {
+					probe.timer.Stop()
+				}
+			}
+			clear(path.pending)
+		}
+		clear(u.echoPaths)
 		pc := u.pktConn
 		k := u.KernelGTP
 		u.mu.Unlock()
@@ -775,32 +791,6 @@ func (u *UPlaneConn) handleMessage(senderAddr net.Addr, msg message.Message) err
 	return u.handleMessageAt(senderAddr, msg, nil)
 }
 
-// EchoRequest sends a EchoRequest.
-func (u *UPlaneConn) EchoRequest(raddr net.Addr) error {
-	b, err := message.NewEchoRequest(0).Marshal()
-	if err != nil {
-		return err
-	}
-
-	if _, err := u.WriteTo(b, raddr); err != nil {
-		return err
-	}
-	return nil
-}
-
-// EchoResponse sends a EchoResponse.
-func (u *UPlaneConn) EchoResponse(raddr net.Addr) error {
-	b, err := message.NewEchoResponse(0, ie.NewRecovery(0)).Marshal()
-	if err != nil {
-		return err
-	}
-
-	if _, err := u.WriteTo(b, raddr); err != nil {
-		return err
-	}
-	return nil
-}
-
 // ErrorIndication just sends ErrorIndication message.
 func (u *UPlaneConn) ErrorIndication(raddr net.Addr, received message.Message, destination ...net.IP) error {
 	// TS 29.281 §7.3.1: identify the triggering datagram's destination, never a wildcard.
@@ -850,7 +840,11 @@ func (u *UPlaneConn) RespondTo(raddr net.Addr, received, toBeSent message.Messag
 		return err
 	}
 
-	if _, err := u.WriteTo(b, raddr); err != nil {
+	var src net.IP
+	if req, ok := received.(*message.EchoRequest); ok && toBeSent.MessageType() == message.MsgTypeEchoResponse {
+		src = req.LocalIP // TS 29.281 §4.4.3.2
+	}
+	if _, err := u.writePacket(b, raddr, src); err != nil {
 		return err
 	}
 	return nil
@@ -976,6 +970,12 @@ func (pkt pktConn4) writePacket(b []byte, dst net.Addr, src net.IP) (int, error)
 func (pkt pktConn6) writePacket(b []byte, dst net.Addr, src net.IP) (int, error) {
 	pkt.mu.Lock()
 	defer pkt.mu.Unlock()
+	// TS 29.281 §4.4.3.2: reply from the request's destination. A dual-stack
+	// socket reports mapped IPv4 destinations via IPV6_PKTINFO, but sending
+	// from one requires IP_PKTINFO on the same socket.
+	if v4 := src.To4(); v4 != nil {
+		return pkt.mapped.WriteTo(b, &ipv4.ControlMessage{Src: v4}, dst)
+	}
 	return pkt.PacketConn.WriteTo(b, &ipv6.ControlMessage{Src: src}, dst)
 }
 
@@ -1012,6 +1012,9 @@ func (u *UPlaneConn) handleMessageAt(senderAddr net.Addr, msg message.Message, d
 	if handled, err := u.checkExtensions(senderAddr, msg, dst); handled {
 		return err
 	}
+	if msg.MessageType() == message.MsgTypeEchoResponse && (!msg.GetHeader().HasSequence() || !u.completeEcho(senderAddr, msg.Sequence())) {
+		return nil
+	}
 	handle, ok := u.msgHandlerMap.load(msg.MessageType())
 	if !ok {
 		switch msg.MessageType() {
@@ -1022,15 +1025,13 @@ func (u *UPlaneConn) handleMessageAt(senderAddr net.Addr, msg message.Message, d
 				return handleEchoRequest(u, senderAddr, msg)
 			}
 			// TS 29.281 §§4.4.3.2, 7.2.2: echo the sequence and reply from the request's destination.
-			reply := message.NewEchoResponse(msg.Sequence(), ie.NewRecovery(0))
-			b, err := reply.Marshal()
-			if err != nil {
-				return err
-			}
-			_, err = u.writePacket(b, senderAddr, dst)
-			return err
+			return u.sendEchoResponse(senderAddr, msg.Sequence(), dst)
 		}
 		return &HandlerNotFoundError{MsgType: msg.MessageTypeName()}
+	}
+	if req, ok := msg.(*message.EchoRequest); ok {
+		// Handlers may retain requests and reply out of receive order.
+		req.LocalIP = append(net.IP(nil), dst...)
 	}
 	if err := handle(u, senderAddr, msg); err != nil {
 		return fmt.Errorf("failed to handle %s: %w", msg.MessageTypeName(), err)
@@ -1085,29 +1086,29 @@ func (u *UPlaneConn) checkExtensionsForRole(sender net.Addr, msg message.Message
 // 5.2.1-2), preserving other contents byte for byte, including future fields.
 // raw and h must have passed message.Parse's framing checks.
 func relayExtensions(raw []byte, h *message.Header) []byte {
-	if len(h.ExtensionHeaders) == 0 {
-		return raw
-	}
-	out := append([]byte(nil), raw[:12]...)
-	previousNext := 11
-	off := 12
+	read, write := 12, 12
 	for _, e := range h.ExtensionHeaders {
 		n := e.MarshalLen()
 		if e.Type&0xc0 != 0x40 {
-			out[previousNext] = e.Type
-			out = append(out, raw[off:off+n]...)
-			previousNext = len(out) - 1
+			if write != read {
+				raw[write-1] = e.Type
+				copy(raw[write:write+n], raw[read:read+n])
+			}
+			write += n
 		}
-		off += n
+		read += n
 	}
-	out[previousNext] = 0
-	if previousNext == 11 {
-		out[0] &^= 4
-		if out[0]&3 == 0 {
-			out = out[:8]
+	if read == write {
+		return raw
+	}
+	raw[write-1] = 0
+	if write == 12 {
+		raw[0] &^= 4
+		if raw[0]&3 == 0 {
+			write = 8
 		}
 	}
-	out = append(out, raw[off:]...)
-	binary.BigEndian.PutUint16(out[2:4], uint16(len(out)-8))
-	return out
+	end := write + copy(raw[write:], raw[read:])
+	binary.BigEndian.PutUint16(raw[2:4], uint16(end-8))
+	return raw[:end]
 }

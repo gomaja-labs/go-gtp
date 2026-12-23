@@ -96,15 +96,15 @@ func (f *SecondaryRATUsageDataReportFields) MarshalTo(b []byte) error {
 	} else if len(f.SecondaryRATDataUsageReportTransfer) != 0 {
 		return ErrMalformed
 	}
+	if f.Flags&4 != 0 {
+		copy(b[28:], f.SecondaryRATDataUsageReportTransfer)
+		b[27] = uint8(len(f.SecondaryRATDataUsageReportTransfer))
+	}
 	b[0], b[1], b[2] = f.Flags, f.SecondaryRATType, f.EPSBearerID
 	binary.BigEndian.PutUint32(b[3:7], f.StartTimestamp)
 	binary.BigEndian.PutUint32(b[7:11], f.EndTimestamp)
 	binary.BigEndian.PutUint64(b[11:19], f.UsageDataDL)
 	binary.BigEndian.PutUint64(b[19:27], f.UsageDataUL)
-	if f.Flags&4 != 0 {
-		b[27] = uint8(len(f.SecondaryRATDataUsageReportTransfer))
-		copy(b[28:], f.SecondaryRATDataUsageReportTransfer)
-	}
 	return nil
 }
 

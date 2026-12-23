@@ -78,18 +78,18 @@ func (v *VersionNotSupported) UnmarshalBinary(b []byte) error {
 		return ErrInvalidMessageType
 	}
 
-	ie, err := ie.ParseMultiIEs(v.Header.Payload)
+	ies, err := ie.ParseMultiIEs(v.Header.Payload)
 	if err != nil {
 		return err
 	}
 
-	for _, i := range ie {
+	for _, i := range ies {
 		if i == nil {
 			continue
 		}
 		v.AdditionalIEs = append(v.AdditionalIEs, i)
 	}
-	return validateMandatory(v.Header.Type, v.Header.Payload)
+	return validateMandatory(v.Header.Type, ies)
 }
 
 // MarshalLen returns the serial length of Data.

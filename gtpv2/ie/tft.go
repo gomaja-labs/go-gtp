@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 
+	"github.com/gomaja-labs/go-gtp/internal/codec"
 	"github.com/gomaja-labs/go-gtp/utils"
 )
 
@@ -73,11 +74,13 @@ func (f *TrafficFlowTemplate) MarshalTo(b []byte) error {
 	if err := f.validate(); err != nil {
 		return err
 	}
-	if len(b) < f.MarshalLen() {
+	n := f.MarshalLen()
+	if len(b) < n {
 		return ErrTooShortToMarshal
 	}
-	if len(b) < 1 {
-		return io.ErrUnexpectedEOF
+	dst := b[:n]
+	if f.overlaps(dst) {
+		b = make([]byte, n)
 	}
 
 	// 000. .... = TFT operation code
@@ -123,8 +126,26 @@ func (f *TrafficFlowTemplate) MarshalTo(b []byte) error {
 		}
 		offset += param.MarshalLen()
 	}
-
+	copy(dst, b)
 	return nil
+}
+
+// Check the whole template before a filter can overwrite a later field.
+func (f *TrafficFlowTemplate) overlaps(dst []byte) bool {
+	if codec.Overlap(dst, f.PacketFilterIdentifiers) {
+		return true
+	}
+	for _, filter := range f.PacketFilters {
+		if filter.overlaps(dst) {
+			return true
+		}
+	}
+	for _, param := range f.Parameters {
+		if codec.Overlap(dst, param.Contents) {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseTrafficFlowTemplate decodes TrafficFlowTemplate.
@@ -274,15 +295,16 @@ func (p *TFTPacketFilter) MarshalTo(b []byte) error {
 		return ErrIENotFound
 	}
 	// TS 24.008 §10.5.6.12: nonempty filter, four-bit ID, two-bit direction.
-	if p.Identifier > 15 || p.Direction > 3 || len(p.Components) == 0 || p.MarshalLen()-3 > 255 || int(p.Length) != p.MarshalLen()-3 {
+	n := p.MarshalLen()
+	if p.Identifier > 15 || p.Direction > 3 || len(p.Components) == 0 || n-3 > 255 || int(p.Length) != n-3 {
 		return ErrMalformed
 	}
-	if len(b) < p.MarshalLen() {
+	if len(b) < n {
 		return ErrTooShortToMarshal
 	}
-	l := len(b)
-	if l < 3 {
-		return io.ErrUnexpectedEOF
+	dst := b[:n]
+	if p.overlaps(dst) {
+		b = make([]byte, n)
 	}
 
 	b[0] = (p.Direction&0b11)<<4 | p.Identifier&0b1111
@@ -292,17 +314,23 @@ func (p *TFTPacketFilter) MarshalTo(b []byte) error {
 
 	for _, comp := range p.Components {
 		n := comp.MarshalLen()
-		if l < offset+n {
-			return io.ErrUnexpectedEOF
-		}
-
 		if err := comp.MarshalTo(b[offset : offset+n]); err != nil {
 			return err
 		}
 		offset += n
 	}
 
+	copy(dst, b)
 	return nil
+}
+
+func (p *TFTPacketFilter) overlaps(dst []byte) bool {
+	for _, c := range p.Components {
+		if c != nil && codec.Overlap(dst, c.Contents) {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseTFTPacketFilter decodes TFTPacketFilter.
@@ -910,9 +938,8 @@ func (c *TFTPFComponent) MarshalTo(b []byte) error {
 		return io.ErrUnexpectedEOF
 	}
 
+	copy(b[1:], c.Contents)
 	b[0] = c.Type
-	copy(b[1:1+len(c.Contents)], c.Contents)
-
 	return nil
 }
 
@@ -1047,20 +1074,9 @@ func (p *TFTParameter) MarshalTo(b []byte) error {
 	if len(b) < p.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
-	l := len(b)
-	if l < 2 {
-		return io.ErrUnexpectedEOF
-	}
-
+	copy(b[2:], p.Contents)
 	b[0] = p.Identifier
 	b[1] = p.Length
-	offset := 2
-
-	if l < offset+len(p.Contents) {
-		return io.ErrUnexpectedEOF
-	}
-	copy(b[offset:offset+len(p.Contents)], p.Contents)
-
 	return nil
 }
 

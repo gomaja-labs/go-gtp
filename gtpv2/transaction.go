@@ -9,17 +9,36 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/gomaja-labs/go-gtp/gtpv2/message"
 )
 
-type transactionKey struct {
-	peer string
-	seq  uint32
-	typ  uint8
+// UDP keys include the port and IPv6 zone. Normalize mapped IPv4 addresses
+// so a packet read back from the socket matches the caller's address.
+type endpoint struct {
+	udp   netip.AddrPort
+	other string
 }
+
+func endpointOf(peer net.Addr) endpoint {
+	if addr, ok := peer.(*net.UDPAddr); ok {
+		ap := addr.AddrPort()
+		return endpoint{udp: netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())}
+	}
+	return endpoint{other: peer.String()}
+}
+
+type replyKey struct {
+	seq uint32
+	typ uint8
+}
+
 type transaction struct {
+	endpoint endpoint
+	seq      uint32
+	typ      uint8
 	payload  []byte
 	peer     net.Addr
 	expected []uint8
@@ -151,8 +170,10 @@ func peerIP(addr net.Addr) string {
 	}
 	return addr.String()
 }
-func samePeer(a, b net.Addr) bool     { return a != nil && b != nil && peerIP(a) == peerIP(b) }
-func sameEndpoint(a, b net.Addr) bool { return samePeer(a, b) && a.String() == b.String() }
+func sameEndpoint(a, b net.Addr) bool {
+	return a != nil && b != nil && endpointOf(a) == endpointOf(b)
+}
+
 func copyAddr(addr net.Addr) net.Addr {
 	if udp, ok := addr.(*net.UDPAddr); ok {
 		cp := *udp
@@ -191,142 +212,146 @@ var replies = map[uint8][]uint8{
 	message.MsgTypeDownlinkDataNotification:      {message.MsgTypeDownlinkDataNotificationAcknowledge},
 }
 
-func containsType(types []uint8, typ uint8) bool {
-	for _, t := range types {
-		if t == typ {
-			return true
+// A command can trigger a request, which is also valid as an initial
+// message. Only its failure indications are unconditional replies.
+var replyTypes = func() [256]bool {
+	types := [256]bool{
+		message.MsgTypeVersionNotSupportedIndication:   true,
+		message.MsgTypeModifyBearerFailureIndication:   true,
+		message.MsgTypeDeleteBearerFailureIndication:   true,
+		message.MsgTypeBearerResourceFailureIndication: true,
+	}
+	for initial, expected := range replies {
+		if !isCommand(initial) {
+			for _, typ := range expected {
+				types[typ] = true
+			}
 		}
 	}
-	return false
-}
-func isReply(typ uint8) bool {
-	for initial, types := range replies {
-		if isCommand(initial) {
-			continue
-		}
-		if containsType(types, typ) {
-			return true
-		}
-	}
-	return typ == message.MsgTypeVersionNotSupportedIndication || typ == message.MsgTypeModifyBearerFailureIndication || typ == message.MsgTypeDeleteBearerFailureIndication || typ == message.MsgTypeBearerResourceFailureIndication
-}
+	return types
+}()
+
+func isReply(typ uint8) bool { return replyTypes[typ] }
 
 func (c *Conn) sendReliable(msg message.Message, payload []byte, addr net.Addr) error {
 	if addr == nil {
 		return errors.New("nil peer address")
 	}
+	// TS 29.274 §§5.5.1, 7.6: both permitted piggyback pairs start with
+	// a response. Only the secondary request expects a reply, and its retry
+	// must include the complete original datagram.
+	if piggy := msg.GetHeader().Piggybacked; piggy != nil {
+		msg = piggy
+	}
 	expected := replies[msg.MessageType()]
 	// A rejected Context Response does not expect an acknowledgement (§7.3.7).
-	if msg.MessageType() == message.MsgTypeContextResponse && rejectionCause(msg) {
-		expected = nil
-	}
-	var key transactionKey
-	var tx *transaction
-	if len(expected) != 0 {
-		key = transactionKey{peerIP(addr), msg.Sequence(), msg.MessageType()}
-		c.mu.Lock()
-		select {
-		case <-c.closeCh:
-			c.mu.Unlock()
-			return net.ErrClosed
-		default:
-		}
-		if _, exists := c.transactions[key]; exists {
-			c.mu.Unlock()
-			return errors.New("transaction already outstanding")
-		}
-		tx = &transaction{payload: append([]byte(nil), payload...), peer: copyAddr(addr), expected: expected, interval: c.retransmitInterval, retries: c.retransmitRetries}
-		c.transactions[key] = tx
-		// Register before writing: a loopback reply can arrive before WriteTo returns.
-		tx.timer = time.AfterFunc(tx.interval, func() { c.retry(key, tx) })
-		c.mu.Unlock()
-	}
-
-	var piggyKey transactionKey
-	var piggyTx *transaction
-	if piggy := msg.GetHeader().Piggybacked; piggy != nil {
-		piggyKey = transactionKey{peerIP(addr), piggy.Sequence(), piggy.MessageType()}
-		var err error
-		piggyTx, err = c.trackPiggyback(piggy, payload, addr)
-		if err != nil {
-			c.mu.Lock()
-			if tx != nil && c.transactions[key] == tx {
-				delete(c.transactions, key)
-				tx.timer.Stop()
-			}
-			c.mu.Unlock()
-			return err
-		}
-	}
-	if _, err := c.WriteTo(payload, addr); err != nil {
-		c.mu.Lock()
-		if tx != nil && c.transactions[key] == tx {
-			delete(c.transactions, key)
-			tx.timer.Stop()
-		}
-		if piggyTx != nil && c.transactions[piggyKey] == piggyTx {
-			delete(c.transactions, piggyKey)
-			piggyTx.timer.Stop()
-		}
-		c.mu.Unlock()
+	if len(expected) == 0 || msg.MessageType() == message.MsgTypeContextResponse && rejectionCause(msg) {
+		_, err := c.WriteTo(payload, addr)
 		return err
 	}
-	return nil
+	tx := &transaction{
+		endpoint: endpointOf(addr),
+		seq:      msg.Sequence(),
+		typ:      msg.MessageType(),
+		peer:     copyAddr(addr),
+		expected: expected,
+		payload:  append([]byte(nil), payload...),
+	}
+	// A loopback reply can arrive before WriteTo returns.
+	if err := c.registerTransaction(tx); err != nil {
+		return err
+	}
+	_, err := c.WriteTo(payload, addr)
+	c.finishWrite(tx, err)
+	return err
 }
 
-func (c *Conn) trackPiggyback(msg message.Message, payload []byte, addr net.Addr) (*transaction, error) {
-	key := transactionKey{peerIP(addr), msg.Sequence(), msg.MessageType()}
+func (c *Conn) registerTransaction(tx *transaction) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	select {
 	case <-c.closeCh:
-		return nil, net.ErrClosed
+		return net.ErrClosed
 	default:
 	}
-	if _, exists := c.transactions[key]; exists {
-		return nil, errors.New("piggybacked transaction already outstanding")
+	// Index each possible reply. A command can have several outcomes, but
+	// only one of them can complete the transaction (TS 29.274 §7.6).
+	pending := c.transactions[tx.endpoint]
+	for _, typ := range tx.expected {
+		if pending[replyKey{tx.seq, typ}] != nil {
+			return errors.New("transaction already outstanding")
+		}
 	}
-	tx := &transaction{payload: append([]byte(nil), payload...), peer: copyAddr(addr), expected: replies[msg.MessageType()], interval: c.retransmitInterval, retries: c.retransmitRetries}
-	c.transactions[key] = tx
-	tx.timer = time.AfterFunc(tx.interval, func() { c.retry(key, tx) })
-	return tx, nil
+	if pending == nil {
+		pending = make(map[replyKey]*transaction)
+		c.transactions[tx.endpoint] = pending
+	}
+	tx.interval, tx.retries = c.retransmitInterval, c.retransmitRetries
+	for _, typ := range tx.expected {
+		pending[replyKey{tx.seq, typ}] = tx
+	}
+	c.sequenceOwners[tx.seq&0x7fffff]++
+	return nil
 }
 
-func (c *Conn) retry(key transactionKey, tx *transaction) {
+func (c *Conn) outstandingLocked(tx *transaction) bool {
+	return c.transactions[tx.endpoint][replyKey{tx.seq, tx.expected[0]}] == tx
+}
+
+// removeTransactionLocked is the single exit for a live transaction. A nil
+// timer means that the initial socket write has not returned yet.
+func (c *Conn) removeTransactionLocked(tx *transaction) {
+	if tx.timer != nil {
+		tx.timer.Stop()
+	}
+	pending := c.transactions[tx.endpoint]
+	for _, typ := range tx.expected {
+		delete(pending, replyKey{tx.seq, typ})
+	}
+	if len(pending) == 0 {
+		delete(c.transactions, tx.endpoint)
+	}
+	seq := tx.seq & 0x7fffff
+	c.sequenceOwners[seq]--
+	if c.sequenceOwners[seq] == 0 {
+		delete(c.sequenceOwners, seq)
+	}
+}
+
+// TS 29.274 §7.6: start T3-RESPONSE only after transmission. A reply,
+// Close or sequence reuse during the write must not rearm the old timer.
+func (c *Conn) finishWrite(tx *transaction, err error) bool {
 	c.mu.Lock()
-	if c.transactions[key] != tx {
+	defer c.mu.Unlock()
+	if !c.outstandingLocked(tx) {
+		return false
+	}
+	if err != nil {
+		c.removeTransactionLocked(tx)
+		return true
+	}
+	tx.timer = time.AfterFunc(tx.interval, func() { c.retry(tx) })
+	return true
+}
+
+func (c *Conn) retry(tx *transaction) {
+	c.mu.Lock()
+	if !c.outstandingLocked(tx) {
 		c.mu.Unlock()
 		return
 	}
 	if tx.attempts == tx.retries {
-		delete(c.transactions, key)
+		c.removeTransactionLocked(tx)
 		c.mu.Unlock()
-		c.reportError(&TransactionError{Peer: tx.peer, Sequence: key.seq, MessageType: key.typ, Err: ErrTimeout})
+		c.reportError(&TransactionError{tx.peer, tx.seq, tx.typ, ErrTimeout})
 		return
 	}
 	tx.attempts++
-	// Keep completion serialized with retry selection; the socket itself is safe for concurrent I/O.
-	pc := c.pktConn
 	c.mu.Unlock()
-	var err error
-	if pc == nil {
-		err = net.ErrClosed
-	} else {
-		_, err = pc.WriteTo(tx.payload, tx.peer)
+	_, err := c.WriteTo(tx.payload, tx.peer)
+	if c.finishWrite(tx, err) && err != nil {
+		c.reportError(&TransactionError{tx.peer, tx.seq, tx.typ, err})
 	}
-	c.mu.Lock()
-	if c.transactions[key] != tx {
-		c.mu.Unlock()
-		return
-	}
-	if err != nil {
-		delete(c.transactions, key)
-		c.mu.Unlock()
-		c.reportError(&TransactionError{tx.peer, key.seq, key.typ, err})
-		return
-	}
-	tx.timer = time.AfterFunc(tx.interval, func() { c.retry(key, tx) })
-	c.mu.Unlock()
 }
 
 func (c *Conn) matchReply(peer net.Addr, seq uint32, typ uint8) bool {
@@ -336,20 +361,26 @@ func (c *Conn) matchReply(peer net.Addr, seq uint32, typ uint8) bool {
 }
 
 func (c *Conn) matchReplyLocked(peer net.Addr, seq uint32, typ uint8) bool {
-	matched := false
-	for key, tx := range c.transactions {
-		// TS 29.274 §§4.2.1.2, 7.6: match the endpoint. §5.3: VNSI's
-		// sequence is ignored, so stop all exchanges to that endpoint.
-		if sameEndpoint(peer, tx.peer) && (typ == message.MsgTypeVersionNotSupportedIndication || key.seq == seq && containsType(tx.expected, typ)) {
-			tx.timer.Stop()
-			delete(c.transactions, key)
-			matched = true
-			if typ != message.MsgTypeVersionNotSupportedIndication {
-				break
-			}
-		}
+	if peer == nil {
+		return false
 	}
-	return matched
+	pending := c.transactions[endpointOf(peer)]
+	// TS 29.274 §5.3: ignore VNSI's sequence and stop all exchanges
+	// to this endpoint. Removing a transaction deletes all of its reply keys.
+	if typ == message.MsgTypeVersionNotSupportedIndication {
+		matched := len(pending) > 0
+		for _, tx := range pending {
+			c.removeTransactionLocked(tx)
+		}
+		return matched
+	}
+	// TS 29.274 §§4.2.1.2, 7.6: match the endpoint, sequence and reply type.
+	tx := pending[replyKey{seq, typ}]
+	if tx == nil {
+		return false
+	}
+	c.removeTransactionLocked(tx)
+	return true
 }
 
 // replayPeerLocked expires entries in arrival order, never scanning the cache.
@@ -394,10 +425,11 @@ func (c *Conn) isDuplicateOrUnmatched(peer net.Addr, msg message.Message) bool {
 		return true
 	}
 	typ := msg.MessageType()
-	key := requestKey{peer.String(), msg.Sequence(), typ}
+	var key requestKey
 	c.mu.Lock()
 	var p *replayPeer
 	if len(replies[typ]) != 0 {
+		key = requestKey{peer.String(), msg.Sequence(), typ}
 		p = c.replayPeerLocked(peer, time.Now())
 		if prev := c.received[key]; prev != nil {
 			payload := append([]byte(nil), prev.payload...)

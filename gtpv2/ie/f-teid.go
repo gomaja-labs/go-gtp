@@ -114,35 +114,14 @@ func (f *FullyQualifiedTEIDFields) MarshalTo(b []byte) error {
 	if len(b) < f.MarshalLen() {
 		return ErrTooShortToMarshal
 	}
-	l := len(b)
-	if l < 5 {
-		return io.ErrUnexpectedEOF
-	}
+	// Both addresses may borrow b, and writing one can overwrite the other.
+	var addresses [net.IPv4len + net.IPv6len]byte
+	n := copy(addresses[:], f.IPv4Address.To4())
+	n += copy(addresses[n:], f.IPv6Address.To16())
 
-	b[0] = f.InterfaceType
+	b[0] = f.InterfaceType | (f.Flags & 0xc0)
 	binary.BigEndian.PutUint32(b[1:5], f.TEIDGREKey)
-	offset := 5
-
-	if f.IPv4Address != nil {
-		if l < offset+4 {
-			return io.ErrUnexpectedEOF
-		}
-		if v := f.IPv4Address.To4(); v != nil {
-			b[0] |= 0x80
-			copy(b[offset:offset+4], v)
-			offset += 4
-		}
-	}
-	if f.IPv6Address != nil {
-		if l < offset+16 {
-			return io.ErrUnexpectedEOF
-		}
-		if v := f.IPv6Address.To16(); v != nil {
-			b[0] |= 0x40
-			copy(b[offset:offset+16], v)
-		}
-	}
-
+	copy(b[5:], addresses[:n])
 	return nil
 }
 

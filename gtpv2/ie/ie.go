@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/gomaja-labs/go-gtp/internal/codec"
 	"github.com/gomaja-labs/go-gtp/utils"
 )
 
@@ -291,8 +292,26 @@ func (i *IE) MarshalToLossless(b []byte) error {
 	return i.marshalTo(b, true)
 }
 
+// Overlaps reports whether dst shares storage with this IE or any child.
+// A child may borrow bytes outside its parent's original payload.
+func (i *IE) Overlaps(dst []byte) bool {
+	if i == nil {
+		return false
+	}
+	if codec.Overlap(dst, i.Payload) {
+		return true
+	}
+	for _, child := range i.ChildIEs {
+		if child.Overlaps(dst) {
+			return true
+		}
+	}
+	return false
+}
+
 func (i *IE) marshalTo(b []byte, replay bool) error {
-	if len(b) < i.MarshalLen() {
+	n, grouped := i.marshalSize()
+	if len(b) < n {
 		return ErrTooShortToMarshal
 	}
 	if i == nil || i.err != nil {
@@ -303,34 +322,35 @@ func (i *IE) marshalTo(b []byte, replay bool) error {
 			return err
 		}
 	}
-	if i.MarshalLen()-4 > 0xffff || !i.IsGrouped() && int(i.Length) != i.MarshalLen()-4 {
+	if n-4 > 0xffff || !grouped && int(i.Length) != n-4 {
 		return fmt.Errorf("IE type %d: %w", i.Type, ErrInvalidLength)
 	}
 
+	// Consume all sources before writing the prefix. A single copy handles
+	// overlap for an opaque payload, but siblings can overwrite each other.
+	// TS 29.274 §§7.7.1, 7.7.9: tolerated received content stays opaque.
+	if !grouped || i.contentErr != nil {
+		copy(b[4:n], i.Payload)
+	} else {
+		payload := b[4:n]
+		if i.Overlaps(b[:n]) {
+			payload = make([]byte, n-4)
+		}
+		offset := 0
+		for _, child := range i.ChildIEs {
+			if err := child.marshalTo(payload[offset:], replay); err != nil {
+				return err
+			}
+			offset += child.MarshalLen()
+		}
+		copy(b[4:n], payload)
+	}
 	b[0] = i.Type
-	binary.BigEndian.PutUint16(b[1:3], uint16(i.MarshalLen()-4))
+	binary.BigEndian.PutUint16(b[1:3], uint16(n-4))
 	b[3] = i.instance & 0x0f
 	if replay {
 		b[3] |= i.wireSpare
 	}
-	// TS 29.274 §§7.7.1, 7.7.9: tolerated received content stays opaque.
-	if i.contentErr != nil {
-		copy(b[4:i.MarshalLen()], i.Payload)
-		return nil
-	}
-	if i.IsGrouped() {
-		offset := 4
-		for _, ie := range i.ChildIEs {
-
-			if err := ie.marshalTo(b[offset:offset+ie.MarshalLen()], replay); err != nil {
-				return err
-			}
-			offset += ie.MarshalLen()
-		}
-		return nil
-	}
-
-	copy(b[4:i.MarshalLen()], i.Payload)
 	return nil
 }
 
@@ -378,20 +398,24 @@ func (i *IE) UnmarshalBinary(b []byte) error {
 
 // MarshalLen returns field length in integer.
 func (i *IE) MarshalLen() int {
+	n, _ := i.marshalSize()
+	return n
+}
+
+// Use the same grouping decision for sizing and writing this IE.
+func (i *IE) marshalSize() (int, bool) {
 	if i == nil || i.err != nil {
-		return 0
+		return 0, false
 	}
-	if i.contentErr != nil {
-		return 4 + len(i.Payload)
+	grouped := i.IsGrouped()
+	if !grouped || i.contentErr != nil {
+		return 4 + len(i.Payload), grouped
 	}
-	if i.IsGrouped() {
-		l := 4
-		for _, ie := range i.ChildIEs {
-			l += ie.MarshalLen()
-		}
-		return l
+	n := 4
+	for _, child := range i.ChildIEs {
+		n += child.MarshalLen()
 	}
-	return 4 + len(i.Payload)
+	return n, true
 }
 
 // SetLength sets the length in Length field.
@@ -400,24 +424,7 @@ func (i *IE) SetLength() {
 		return
 	}
 	if i.IsGrouped() {
-		l := 0
-		for _, ie := range i.ChildIEs {
-			l += ie.MarshalLen()
-		}
-		if l > 0xffff {
-			i.err = ErrInvalidLength
-			return
-		}
-		i.Length = uint16(l)
-		i.Payload = make([]byte, l)
-		offset := 0
-		for _, child := range i.ChildIEs {
-			if err := child.MarshalTo(i.Payload[offset:]); err != nil {
-				i.err = err
-				return
-			}
-			offset += child.MarshalLen()
-		}
+		i.setGroupedLength()
 		return
 	}
 	if len(i.Payload) > 0xffff {
@@ -425,6 +432,28 @@ func (i *IE) SetLength() {
 		return
 	}
 	i.Length = uint16(len(i.Payload))
+}
+
+// TS 29.274 §8.2.1: size the group before serializing each child once.
+func (i *IE) setGroupedLength() {
+	l := 0
+	for _, ie := range i.ChildIEs {
+		l += ie.MarshalLen()
+	}
+	if l > 0xffff {
+		i.err = ErrInvalidLength
+		return
+	}
+	i.Length = uint16(l)
+	i.Payload = make([]byte, l)
+	offset := 0
+	for _, child := range i.ChildIEs {
+		if err := child.MarshalTo(i.Payload[offset:]); err != nil {
+			i.err = err
+			return
+		}
+		offset += child.MarshalLen()
+	}
 }
 
 // Name returns the name of IE in string.

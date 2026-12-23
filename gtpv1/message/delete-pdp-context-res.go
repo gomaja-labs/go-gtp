@@ -169,7 +169,7 @@ func (d *DeletePDPContextResponse) UnmarshalBinary(b []byte) error {
 			d.AdditionalIEs = append(d.AdditionalIEs, i)
 		}
 	}
-	return validateMandatory(d.Header.Type, d.Header.Payload)
+	return validateMandatory(d.Header.Type, ies)
 }
 
 // MarshalLen returns the serial length of Data.

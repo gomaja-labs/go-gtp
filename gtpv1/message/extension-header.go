@@ -78,10 +78,11 @@ func (e *ExtensionHeader) marshalTo(b []byte, preserving bool) error {
 	if len(b) < n {
 		return ErrTooShortToMarshal
 	}
-	// TS 29.281 §5.2.1: four-octet units; all padding is sent as zero.
-	clear(b[:n])
+	// Content may alias any part of b. Copy before writing either end
+	// or clearing the padding to four-octet units (TS 29.281 §5.2.1).
+	copied := copy(b[1:n-1], e.Content)
+	clear(b[1+copied : n-1])
 	b[0] = uint8(n / 4)
-	copy(b[1:n-1], e.Content)
 	b[n-1] = e.NextType
 	if preserving {
 		return nil

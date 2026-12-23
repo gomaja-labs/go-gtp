@@ -49,29 +49,25 @@ func (e *EchoRequest) MarshalTo(b []byte) error {
 	if e == nil || e.Header == nil {
 		return ErrNilMessage
 	}
-	if err := e.Header.validate(MsgTypeEchoRequest, e.MarshalLen()); err != nil {
-		return err
-	}
-	if len(b) < e.MarshalLen() {
-		return ErrTooShortToMarshal
-	}
-	e.Header.Payload = nil
-	e.Header.Payload = make([]byte, e.MarshalLen()-e.Header.MarshalLen())
+	return e.Header.marshalTo(b, MsgTypeEchoRequest, e.marshalPlan(b), e.marshalIEs)
+}
+
+func (e *EchoRequest) marshalIEs(payload []byte) error {
 	offset := 0
 	if i := e.Recovery; i != nil {
-		if err := marshalNamedIE(i, e.Payload[offset:], "Recovery", iePair{ie.Recovery, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "Recovery", iePair{ie.Recovery, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := e.SendingNodeFeatures; i != nil {
-		if err := marshalNamedIE(i, e.Payload[offset:], "SendingNodeFeatures", iePair{ie.NodeFeatures, 0}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "SendingNodeFeatures", iePair{ie.NodeFeatures, 0}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
 	if i := e.PrivateExtension; i != nil {
-		if err := marshalNamedIE(i, e.Payload[offset:], "PrivateExtension", iePair{ie.PrivateExtension, 255}); err != nil {
+		if err := marshalNamedIE(i, payload[offset:], "PrivateExtension", iePair{ie.PrivateExtension, 255}); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
@@ -80,13 +76,12 @@ func (e *EchoRequest) MarshalTo(b []byte) error {
 		if i == nil {
 			continue
 		}
-		if err := i.MarshalTo(e.Payload[offset:]); err != nil {
+		if err := i.MarshalTo(payload[offset:]); err != nil {
 			return err
 		}
 		offset += i.MarshalLen()
 	}
-	e.Header.SetLength()
-	return e.Header.MarshalTo(b)
+	return nil
 }
 
 // ParseEchoRequest decodes a given byte sequence as a EchoRequest.
@@ -124,25 +119,29 @@ func (e *EchoRequest) UnmarshalBinary(b []byte) error {
 
 // MarshalLen returns the serial length of Data.
 func (e *EchoRequest) MarshalLen() int {
+	return e.marshalPlan(nil).size
+}
+
+func (e *EchoRequest) marshalPlan(dst []byte) marshalPlan {
 	if e == nil || e.Header == nil {
-		return 0
+		return marshalPlan{}
 	}
-	l := e.Header.MarshalLen() - len(e.Header.Payload)
+	plan := marshalPlan{size: e.Header.MarshalLen() - len(e.Header.Payload)}
 	if i := e.Recovery; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := e.SendingNodeFeatures; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	if i := e.PrivateExtension; i != nil {
-		l += i.MarshalLen()
+		plan.add(dst, i)
 	}
 	for _, i := range e.AdditionalIEs {
 		if i != nil {
-			l += i.MarshalLen()
+			plan.add(dst, i)
 		}
 	}
-	return l
+	return plan
 }
 
 // SetLength sets the length in Length field.
