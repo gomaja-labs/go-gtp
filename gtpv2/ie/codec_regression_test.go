@@ -117,8 +117,7 @@ func TestOffendingInstance(t *testing.T) {
 	}
 }
 func TestGroupClassifierRace(t *testing.T) {
-	old := isGroupedFun
-	defer SetIsGroupedFun(old)
+	defer groups.Store(groups.Load())
 	f := func(t uint8) bool { return t == BearerContext }
 	SetIsGroupedFun(f)
 	var wg sync.WaitGroup

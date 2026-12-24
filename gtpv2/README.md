@@ -1,6 +1,6 @@
 # GTPv2-C
 
-GTPv2-C codecs and `Conn` follow TS 29.274 V20.0.0. `Conn` handles UDP I/O,
+GTPv2-C codecs and `Conn` follow TS 29.274 V20.1.0. `Conn` handles UDP I/O,
 message dispatch, sequence allocation, retransmission and duplicate request
 response replay. Sessions and bearers are in memory; applications implement
 procedure policy and persistence.
@@ -139,6 +139,13 @@ func ExampleDial() {
 ```
 
 ### Sessions and transactions
+
+TS 29.274 §7.6 requires each outstanding initial sequence to be unique
+across peers on a local UDP endpoint. `SendRawTo` enforces this for caller-assigned
+sequences. `SetTransactionLimits` sets the number of outstanding transactions
+and their total retained wire bytes. The defaults are 65,536 and 64 MiB per
+connection. An exchange that would exceed either limit returns
+`ErrTransactionLimit` before sending. Existing exchanges keep their timers.
 
 `CreateSession` sends a request and returns a session and sequence; it does not
 wait for success. Supply IEs required by the interface and procedure. Register
@@ -280,7 +287,8 @@ Cause (56) from TS 29.274 Table 8.1-1.
 | [arp](ie/arp.go) | `NewAllocationRetensionPriority` |
 | [bearer-context](ie/bearer-context.go) | `NewBearerContext`, `NewBearerContextWithinCreateBearerRequest`, `NewBearerContextWithinCreateBearerResponse`, `NewBearerContextWithinDeleteBearerRequest`, `NewBearerContextWithinDeleteBearerResponse`, `NewBearerContextWithinModifyBearerCommand`, `NewBearerContextWithinUpdateBearerRequest`, `NewBearerContextWithinUpdateBearerResponse`, `NewBearerContextWithinDeleteBearerCommand`, `NewBearerContextWithinDeleteBearerFailureIndication`, `NewBearerContextWithinCreateIndirectDataForwardingTunnelRequest`, `NewBearerContextWithinCreateIndirectDataForwardingTunnelResponse`, `NewBearerContextWithinForwardRelocationRequest`, `NewBearerContextWithinContextResponse`, `NewBearerContextWithinContextAcknowledge` |
 | [bearer-flags](ie/bearer-flags.go) | `NewBearerFlags(uhrrei, asi, vInd, vb, ppc)`; `HasUHRREI` reads UHRREI (TS 29.274 §8.32) |
-| [bearer-qos](ie/bearer-qos.go) | `NewBearerQoS` |
+| [bearer-qos](ie/bearer-qos.go) | `NewBearerQoS` takes kbps |
+| [extended-bearer-qos](ie/extended-bearer-qos.go) | `NewGBRBearerQoS` takes bps and returns the rounded base IE and an optional exact-rate IE. `ExtendedBearerQoS()` reads the exact rates from a bearer context (TS 29.274 §§8.15, 8.155). |
 | [bearer-tft](ie/bearer-tft.go) | `NewBearerTFT`, `NewBearerTFTCreateNewTFT`, `NewBearerTFTAddPacketFilters`, `NewBearerTFTReplacePacketFilters`, `NewBearerTFTDeletePacketFilters`, `NewBearerTFTDeleteExistingTFT`, `NewBearerTFTNoTFTOperation` |
 | [cause](ie/cause.go) | `NewCause` |
 | [charging-characteristics](ie/charging-characteristics.go) | `NewChargingCharacteristics` |

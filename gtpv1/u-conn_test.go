@@ -21,14 +21,14 @@ type testVal struct {
 	payload         []byte
 }
 
-// setup starts a serving UPlaneConn on 127.0.0.2:2152 and a client dialled to
-// it from 127.0.0.1:2152. Both are closed when the test ends.
+// Bind before dialing so the Echo request can queue while the server starts.
 func setup(t *testing.T, ctx context.Context) (cliConn, srvConn *gtpv1.UPlaneConn) {
 	t.Helper()
-	cliAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2152}
-	srvAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 2152}
-
-	srvConn = gtpv1.NewUPlaneConn(srvAddr)
+	sock := listenLoopback(t)
+	srvConn, err := gtpv1.NewUPlaneConnFromUDPConn(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
 	srvConn.DisableErrorIndication()
 	served := make(chan error, 1)
 	go func() { served <- srvConn.ListenAndServe(ctx) }()
@@ -44,20 +44,11 @@ func setup(t *testing.T, ctx context.Context) (cliConn, srvConn *gtpv1.UPlaneCon
 		}
 	})
 
-	// DialUPlane's Echo handshake succeeds once the server is serving; retry
-	// while it is still starting.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		dctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-		c, err := gtpv1.DialUPlane(dctx, cliAddr, srvAddr)
-		cancel()
-		if err == nil {
-			cliConn = c
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("server did not answer the Echo handshake: %v", err)
-		}
+	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cliConn, err = gtpv1.DialUPlane(dctx, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, srvConn.LocalAddr())
+	if err != nil {
+		t.Fatal(err)
 	}
 	cliConn.DisableErrorIndication()
 	t.Cleanup(func() { _ = cliConn.Close() })

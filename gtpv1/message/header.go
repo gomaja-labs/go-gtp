@@ -72,7 +72,10 @@ func (h *Header) Marshal() ([]byte, error) {
 
 // MarshalTo puts the byte sequence in the byte array given as b.
 func (h *Header) MarshalTo(b []byte) error {
-	n := h.MarshalLen()
+	return h.marshalTo(b, h.MarshalLen())
+}
+
+func (h *Header) marshalTo(b []byte, n int) error {
 	dst := b
 	if h != nil && n <= len(b) && n-8 <= 65535 && h.overlaps(b[:n]) {
 		b = make([]byte, n)

@@ -17,7 +17,7 @@ import (
 type ieRequirement struct{ typ, instance uint8 }
 
 // Mandatory presence only: Conditional IEs require procedure-specific state.
-// TS 29.274 V20.0.0 §7.7.6 and the individual message tables below.
+// TS 29.274 V20.1.0 §7.7.6 and the individual message tables below.
 var mandatoryIEs = map[uint8][]ieRequirement{
 	message.MsgTypeEchoRequest:                               {{ie.Recovery, 0}},                                                                            // Table 7.1.1-1
 	message.MsgTypeEchoResponse:                              {{ie.Recovery, 0}},                                                                            // Table 7.1.2-1
@@ -226,7 +226,7 @@ func (c *Conn) processDatagram(peer net.Addr, raw []byte) {
 	}
 	// TS 29.274 §7.7.0: an unmatched, invalid or rejected primary cannot
 	// establish the default bearer. Secondary errors never undo the primary.
-	if handleErr != nil || rejectionCause(msg) {
+	if handleErr != nil || !msg.GetHeader().IsPiggybacking() || rejectionCause(msg) {
 		return
 	}
 	if handled {
@@ -309,7 +309,8 @@ func validateGrouped(typ uint8, ies []*ie.IE, inPDN bool) *RequiredIEMissingErro
 		if i == nil {
 			continue
 		}
-		if inPDN && i.Type != ie.BearerContext && i.Type != ie.RemoteUEContext {
+		// TS 29.274 Table 7.3.6-2 and §7.7.9: only instance zero is defined.
+		if inPDN && (i.Instance() != 0 || i.Type != ie.BearerContext && i.Type != ie.RemoteUEContext) {
 			continue
 		}
 		if !inPDN {

@@ -144,8 +144,9 @@ func TestReplyIndexEndpointAndWrap(t *testing.T) {
 	c, _ := testConnection(t)
 	a := testPeer()
 	b := &net.UDPAddr{IP: net.IP{192, 0, 2, 2}, Port: 2123}
-	for _, peer := range []net.Addr{a, b} {
-		if err := c.SendRawTo(mustMarshal(t, message.NewEchoRequest(0, ie.NewRecovery(0))), peer); err != nil {
+	// TS 29.274 §7.6: use distinct initial sequences on one Conn.
+	for seq, peer := range []net.Addr{b, a} {
+		if err := c.SendRawTo(mustMarshal(t, message.NewEchoRequest(uint32(seq), ie.NewRecovery(0))), peer); err != nil {
 			t.Fatal(err)
 		}
 	}

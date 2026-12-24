@@ -22,6 +22,18 @@ func (u *UPlaneConn) RelayTo(c *UPlaneConn, teidIn, teidOut uint32, raddr net.Ad
 	if u == nil || c == nil || raddr == nil {
 		return ErrInvalidConnection
 	}
+	if teidIn == 0 {
+		// TS 29.281 §5.1: only a peer's TEID may be zero.
+		return errors.New("zero local GTP-U TEID")
+	}
+	if udp, ok := raddr.(*net.UDPAddr); ok {
+		if udp == nil {
+			return ErrInvalidConnection
+		}
+		addr := *udp
+		addr.IP = append(net.IP(nil), udp.IP...)
+		raddr = &addr
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	select {

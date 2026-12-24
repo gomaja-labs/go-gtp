@@ -2,6 +2,8 @@
 // Use of this source code is governed by a MIT-style license that can be
 // found in the LICENSE file.
 
+//go:build linux
+
 // Command pgw is a dead simple implementation of P-GW only with GTP-related features.
 package main
 

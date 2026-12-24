@@ -11,6 +11,7 @@ func TestDirectMarshalOwnership(t *testing.T) {
 	for _, msg := range []Message{
 		NewEchoRequest(1, ie.NewRecovery(1), ie.NewNodeFeatures(2)),
 		NewEchoResponse(2, ie.NewRecovery(3)),
+		NewCreateSessionResponse(1, 3, ie.NewCause(16, 0, 0, 0, nil), ie.NewBearerContext(ie.NewEPSBearerID(5))),
 		NewCreateSessionRequest(1, 3, ie.NewBearerContext(nil, ie.NewEPSBearerID(5))),
 	} {
 		t.Run(msg.MessageTypeName(), func(t *testing.T) {
@@ -61,6 +62,7 @@ func TestDirectMarshalShiftedOverlap(t *testing.T) {
 	for _, msg := range []Message{
 		NewEchoRequest(1, ie.NewRecovery(3), ie.NewNodeFeatures(2)),
 		NewEchoResponse(2, ie.NewRecovery(4), ie.NewNodeFeatures(2)),
+		NewCreateSessionResponse(1, 3, ie.NewCause(16, 0, 0, 0, nil), ie.NewBearerContext(ie.NewEPSBearerID(5))),
 		NewCreateSessionRequest(0, 3, ie.NewBearerContext(ie.NewEPSBearerID(5), ie.NewRecovery(3))),
 	} {
 		t.Run(msg.MessageTypeName(), func(t *testing.T) {

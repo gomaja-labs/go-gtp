@@ -237,16 +237,7 @@ func validatePDUSession(p []byte, received bool) error {
 	switch p[0] >> 4 {
 	case 0:
 		if p[1]&0x80 != 0 {
-			if len(p) < 3 {
-				return ErrInvalidLength
-			}
-			need++
-			if p[2]&2 != 0 {
-				need += 3
-			}
-			if p[2]&1 != 0 {
-				need += 2
-			}
+			need++ // PPI, followed by spare bits
 		}
 		if p[0]&8 != 0 {
 			need += 8
@@ -256,6 +247,11 @@ func validatePDUSession(p []byte, received bool) error {
 		}
 		if p[0]&2 != 0 {
 			need += 4
+		}
+		// TS 38.415 V19.2.0 §5.5.2.1: BSSize and TTNB are selected
+		// after all legacy fields, independently of PPI presence.
+		if p[0]&1 != 0 {
+			need = pduSessionFields(p, need, []int{3, 2})
 		}
 	case 1:
 		if p[0]&8 != 0 {
@@ -274,34 +270,8 @@ func validatePDUSession(p []byte, received bool) error {
 			need += 4
 		}
 		if p[1]&0x40 != 0 {
-			// TS 38.415 §5.5.2.2: extension flag octets precede the selected new IEs.
-			var flags []byte
-			for {
-				if need >= len(p) {
-					return ErrInvalidLength
-				}
-				f := p[need]
-				need++
-				flags = append(flags, f)
-				if f&0x80 == 0 {
-					break
-				}
-			}
-			if flags[0]&1 != 0 {
-				need++
-			}
-			if flags[0]&2 != 0 {
-				need += 2
-			}
-			if flags[0]&4 != 0 {
-				need += 2
-			}
-			if flags[0]&8 != 0 {
-				need += 4
-			}
-			if flags[0]&16 != 0 {
-				need += 4
-			}
+			// TS 38.415 §5.5.2.2: D1, congestion and available bitrates.
+			need = pduSessionFields(p, need, []int{1, 2, 2, 4, 4})
 		}
 	default:
 		return ErrInvalidMessageType
@@ -312,4 +282,28 @@ func validatePDUSession(p []byte, received bool) error {
 		return ErrInvalidLength
 	}
 	return nil
+}
+
+// TS 38.415 Annex A.1.1: all flag octets precede the selected fields.
+// Only the first flag octet has defined fields in this release.
+func pduSessionFields(p []byte, off int, sizes []int) int {
+	if off >= len(p) {
+		return off + 1
+	}
+	flags := p[off]
+	for {
+		off++
+		if p[off-1]&0x80 == 0 {
+			break
+		}
+		if off == len(p) {
+			return off + 1
+		}
+	}
+	for bit, size := range sizes {
+		if flags&(1<<bit) != 0 {
+			off += size
+		}
+	}
+	return off
 }

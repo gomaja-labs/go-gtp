@@ -218,7 +218,7 @@ func (f *PDNAddressAllocationFields) UnmarshalBinary(b []byte) error {
 	}
 }
 
-// TS 29.274 V20.0.0 §8.14 requires /64 for an assigned prefix. The initial
+// TS 29.274 V20.1.0 §8.14 requires /64 for an assigned prefix. The initial
 // request's dynamic IPv6 address is all zero, including its prefix length
 // (§7.2.1 Table 7.2.1-1, PAA row).
 func validPAAIPv6(ip net.IP, prefix uint8) bool {

@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 // Package gtpv2 provides GTPv2-C connections, handlers, transactions and
-// in-memory sessions and bearers following TS 29.274 V20.0.0. Its message
+// in-memory sessions and bearers following TS 29.274 V20.1.0. Its message
 // and ie subpackages provide typed codecs.
 //
 // NewConn with ListenAndServe starts a server. Dial performs an Echo handshake

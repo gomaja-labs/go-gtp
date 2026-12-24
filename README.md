@@ -29,12 +29,12 @@ mean that every procedure or optional feature in its specification is implemente
 
 | Specification | Edition | Subject |
 | --- | --- | --- |
-| 3GPP TS 29.274 | V20.0.0 | GTPv2-C |
+| 3GPP TS 29.274 | V20.1.0 | GTPv2-C |
 | 3GPP TS 29.060 | V19.0.0 | GTPv1-C |
 | 3GPP TS 29.281 | V19.2.0 | GTPv1-U |
-| 3GPP TS 38.415 | V19.1.0 | PDU Session Container |
-| 3GPP TS 24.008 | V20.1.0 | Shared information element formats |
-| 3GPP TS 23.003 | V20.1.0 | Identifiers and addressing |
+| 3GPP TS 38.415 | V19.2.0 | PDU Session Container |
+| 3GPP TS 24.008 | V20.2.0 | Shared information element formats |
+| 3GPP TS 23.003 | V20.2.0 | Identifiers and addressing |
 | GSM 09.60 | V7.10.0 | GTPv0 |
 
 ## Building and parsing

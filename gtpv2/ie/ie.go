@@ -173,7 +173,7 @@ const (
 	BitRate                                              uint8 = 211
 	PC5QoSFlow                                           uint8 = 212
 	SGiPtPTunnelAddress                                  uint8 = 213
-	// TS 29.274 Table 8.1-1: IE types introduced through V20.0.0.
+	// TS 29.274 Table 8.1-1: IE types introduced through V20.1.0.
 	PGWChangeInfo                   uint8 = 214
 	PGWFQDN                         uint8 = 215
 	GroupID                         uint8 = 216
@@ -184,6 +184,7 @@ const (
 	TimerInSeconds                  uint8 = 221
 	MDTConfigurationNR              uint8 = 222
 	URI                             uint8 = 223
+	ExtendedBearerQoS               uint8 = 224
 	SpecialIETypeForIETypeExtension uint8 = 254
 	PrivateExtension                uint8 = 255
 )
@@ -314,36 +315,56 @@ func (i *IE) marshalTo(b []byte, replay bool) error {
 	if len(b) < n {
 		return ErrTooShortToMarshal
 	}
-	if i == nil || i.err != nil {
-		return i.Err()
-	}
-	if !replay {
-		if err := i.Err(); err != nil {
-			return err
-		}
-	}
-	if n-4 > 0xffff || !grouped && int(i.Length) != n-4 {
+	if n-4 > 0xffff {
 		return fmt.Errorf("IE type %d: %w", i.Type, ErrInvalidLength)
 	}
+	// Consume every borrowed source before overwriting a sibling. For a
+	// single opaque value, copy already permits overlapping slices.
+	dst := b[:n]
+	if grouped && i.contentErr == nil && i.Overlaps(dst) {
+		b = make([]byte, n)
+	}
+	written, err := i.writeTo(b[:n], grouped, replay)
+	if err != nil {
+		return err
+	}
+	if written != n {
+		return ErrInvalidLength
+	}
+	copy(dst, b[:n])
+	return nil
+}
 
-	// Consume all sources before writing the prefix. A single copy handles
-	// overlap for an opaque payload, but siblings can overwrite each other.
-	// TS 29.274 §§7.7.1, 7.7.9: tolerated received content stays opaque.
+// writeTo returns the encoded size so nested groups only need one traversal
+// after sizing. Backfill each TLIV length from the bytes written (TS 29.274 §8.2.1).
+func (i *IE) writeTo(b []byte, grouped, replay bool) (int, error) {
+	if i == nil || i.err != nil || !replay && i.contentErr != nil {
+		return 0, i.Err()
+	}
+	if len(b) < 4 {
+		return 0, ErrTooShortToMarshal
+	}
+	n := 4
+	// TS 29.274 §§7.7.1, 7.7.9: tolerated erroneous groups stay opaque.
 	if !grouped || i.contentErr != nil {
-		copy(b[4:n], i.Payload)
+		if int(i.Length) != len(i.Payload) {
+			return 0, fmt.Errorf("IE type %d: %w", i.Type, ErrInvalidLength)
+		}
+		if len(i.Payload) > len(b)-4 {
+			return 0, ErrTooShortToMarshal
+		}
+		n += copy(b[4:], i.Payload)
 	} else {
-		payload := b[4:n]
-		if i.Overlaps(b[:n]) {
-			payload = make([]byte, n-4)
-		}
-		offset := 0
 		for _, child := range i.ChildIEs {
-			if err := child.marshalTo(payload[offset:], replay); err != nil {
-				return err
+			size, err := child.writeTo(b[n:], child.IsGrouped(), replay)
+			if err != nil {
+				return 0, err
 			}
-			offset += child.MarshalLen()
+			n += size
 		}
-		copy(b[4:n], payload)
+		if n-4 > 0xffff {
+			return 0, fmt.Errorf("IE type %d: %w", i.Type, ErrInvalidLength)
+		}
 	}
 	b[0] = i.Type
 	binary.BigEndian.PutUint16(b[1:3], uint16(n-4))
@@ -351,7 +372,7 @@ func (i *IE) marshalTo(b []byte, replay bool) error {
 	if replay {
 		b[3] |= i.wireSpare
 	}
-	return nil
+	return n, nil
 }
 
 // Parse decodes given byte sequence as a GTPv2 Information Element.
@@ -788,6 +809,7 @@ var ieTypeNameMap = map[uint8]string{
 	221: "TimerInSeconds",
 	222: "MDTConfigurationNR",
 	223: "URI",
+	224: "ExtendedBearerQoS",
 	254: "SpecialIETypeForIETypeExtension",
 	255: "PrivateExtension",
 }

@@ -51,15 +51,24 @@ type Session struct {
 }
 
 // NewSession creates a new Session with subscriber information.
+// If sub has no Location, the session initializes a private copy. Otherwise
+// the supplied Subscriber is shared and the caller must synchronize mutations.
 //
 // This is expected to be used by server-like nodes. Otherwise, use CreateSession(),
 // which sends Create Session Request and returns a new Session.
 func NewSession(peerAddr net.Addr, sub *Subscriber) *Session {
-	if sub == nil {
-		sub = &Subscriber{}
-	}
-	if sub.Location == nil {
-		sub.Location = &Location{}
+	if sub == nil || sub.Location == nil {
+		// A subscriber template can be reused by concurrent constructors.
+		// Keep the default location in the same allocation as the copy.
+		owned := new(struct {
+			subscriber Subscriber
+			location   Location
+		})
+		if sub != nil {
+			owned.subscriber = *sub
+		}
+		sub = &owned.subscriber
+		sub.Location = &owned.location
 	}
 	s := &Session{
 		mu:       sync.Mutex{},

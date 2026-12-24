@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"syscall"
+	"time"
 
 	"github.com/vishvananda/netlink"
 )
@@ -66,7 +67,9 @@ func (u *UPlaneConn) EnableKernelGTP(devname string, role Role) error {
 	}
 
 	err := withKernelSocket(u.pktConn, func(fd uintptr) error {
-		link := &netlink.GTP{LinkAttrs: netlink.LinkAttrs{Name: devname}, FD1: int(fd), Role: int(role)}
+		// Linux drivers/net/gtp.c, gtp_encap_enable: a negative FD0
+		// disables GTPv0. Zero would attach standard input as a socket.
+		link := &netlink.GTP{LinkAttrs: netlink.LinkAttrs{Name: devname}, FD0: -1, FD1: int(fd), Role: int(role)}
 		if err := configureKernelLink(link, kernelLinkOps{netlink.LinkAdd, netlink.LinkSetUp, netlink.LinkSetMTU, netlink.LinkDel}); err != nil {
 			return err
 		}
@@ -90,14 +93,30 @@ func (u *UPlaneConn) EnableKernelGTP(devname string, role Role) error {
 func (u *UPlaneConn) AddTunnel(peerIP, msIP net.IP, otei, itei uint32) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if err := u.checkTunnel(itei); err != nil {
+		return err
+	}
 	return u.addTunnel(peerIP, msIP, otei, itei)
 }
 
-func (u *UPlaneConn) addTunnel(peerIP, msIP net.IP, otei, itei uint32) error {
-	if !u.KernelGTP.enabled {
-		return errors.New("cannot call AddTunnel when not using Kernel GTP-U")
+// Caller holds u.mu. Check before any netlink lookup or replacement.
+func (u *UPlaneConn) checkTunnel(itei uint32) error {
+	select {
+	case <-u.closeCh:
+		return net.ErrClosed
+	default:
 	}
+	if !u.KernelGTP.enabled {
+		return errors.New("kernel GTP-U is not enabled")
+	}
+	if itei == 0 {
+		// TS 29.281 §5.1: only a peer's TEID may be zero.
+		return errors.New("zero local GTP-U TEID")
+	}
+	return nil
+}
 
+func (u *UPlaneConn) addTunnel(peerIP, msIP net.IP, otei, itei uint32) error {
 	pdp := &netlink.PDP{
 		Version:     1,
 		PeerAddress: peerIP,
@@ -108,6 +127,9 @@ func (u *UPlaneConn) addTunnel(peerIP, msIP net.IP, otei, itei uint32) error {
 	if err := netlink.GTPPDPAdd(u.KernelGTP.Link, pdp); err != nil {
 		return fmt.Errorf("failed to add tunnel for %s with %s: %w", msIP, peerIP, err)
 	}
+	// A caller can supply a local TEID without first using NewFTEID.
+	// Keep live tunnels out of the allocator (TS 29.281 §5.1).
+	u.iteiMap.tryStore(itei, time.Now())
 	return nil
 }
 
@@ -117,17 +139,22 @@ func (u *UPlaneConn) addTunnel(peerIP, msIP net.IP, otei, itei uint32) error {
 func (u *UPlaneConn) AddTunnelOverride(peerIP, msIP net.IP, otei, itei uint32) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if !u.KernelGTP.enabled {
-		return errors.New("cannot call AddTunnelOverride when not using Kernel GTP-U")
+	if err := u.checkTunnel(itei); err != nil {
+		return err
 	}
 
 	if pdp, _ := netlink.GTPPDPByMSAddress(u.KernelGTP.Link, msIP); pdp != nil {
-		// do nothing even this fails
-		_ = netlink.GTPPDPDel(u.KernelGTP.Link, pdp)
+		if err := netlink.GTPPDPDel(u.KernelGTP.Link, pdp); err != nil {
+			return fmt.Errorf("failed to replace tunnel %d: %w", pdp.ITEI, err)
+		}
+		if pdp.ITEI != itei {
+			u.iteiMap.delete(pdp.ITEI)
+		}
 	}
 	if pdp, _ := netlink.GTPPDPByITEI(u.KernelGTP.Link, int(itei)); pdp != nil {
-		// do nothing even this fails
-		_ = netlink.GTPPDPDel(u.KernelGTP.Link, pdp)
+		if err := netlink.GTPPDPDel(u.KernelGTP.Link, pdp); err != nil {
+			return fmt.Errorf("failed to replace tunnel %d: %w", itei, err)
+		}
 	}
 
 	return u.addTunnel(peerIP, msIP, otei, itei)
@@ -137,8 +164,8 @@ func (u *UPlaneConn) AddTunnelOverride(peerIP, msIP net.IP, otei, itei uint32) e
 func (u *UPlaneConn) DelTunnelByITEI(itei uint32) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if !u.KernelGTP.enabled {
-		return errors.New("cannot call DelTunnel when not using Kernel GTP-U")
+	if err := u.checkTunnel(itei); err != nil {
+		return err
 	}
 
 	pdp, err := netlink.GTPPDPByITEI(u.KernelGTP.Link, int(itei))
@@ -158,6 +185,11 @@ func (u *UPlaneConn) DelTunnelByITEI(itei uint32) error {
 func (u *UPlaneConn) DelTunnelByMSAddress(msIP net.IP) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	select {
+	case <-u.closeCh:
+		return net.ErrClosed
+	default:
+	}
 	if !u.KernelGTP.enabled {
 		return errors.New("cannot call DelTunnel when not using Kernel GTP-U")
 	}
