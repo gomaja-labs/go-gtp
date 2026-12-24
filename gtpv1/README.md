@@ -1,7 +1,7 @@
 # GTPv1
 
 GTPv1-C codecs follow TS 29.060 V19.0.0. GTPv1-U codecs and `UPlaneConn` follow
-TS 29.281 V19.2.0; PDU Session Container fields follow TS 38.415 V19.1.0.
+TS 29.281 V19.2.0; PDU Session Container fields follow TS 38.415 V19.2.0.
 GTPv1-C has codecs only; no control-plane connection or PDP context manager is
 provided.
 

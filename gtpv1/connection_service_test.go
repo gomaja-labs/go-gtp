@@ -46,7 +46,7 @@ func TestPayloadDeadlineDoesNotStopEcho(t *testing.T) {
 
 func TestEndMarkerUnknownExtensionIsNotNotified(t *testing.T) {
 	u := serveUDP(t, listenUDP(t, "127.0.0.1", 0), nil)
-	peer := listenUDP(t, "127.0.0.3", 2152)
+	peer := listenUDP(t, "127.0.0.1", 2152)
 	raw := []byte{0x34, 0xfe, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0xc7, 1, 0xaa, 0xbb, 0}
 	if _, err := peer.WriteTo(raw, u.LocalAddr()); err != nil {
 		t.Fatal(err)

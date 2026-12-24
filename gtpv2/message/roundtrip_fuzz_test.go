@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/gomaja-labs/go-gtp/gtpv2/ie"
 	"github.com/gomaja-labs/go-gtp/gtpv2/message"
 )
 
@@ -47,6 +48,39 @@ func FuzzRoundTrip(f *testing.F) {
 		}
 		if !bytes.Equal(out, out2) {
 			t.Fatalf("unstable encoding\nin:   % x\nout1: % x\nout2: % x", b, out, out2)
+		}
+	})
+}
+
+// TS 29.274 §5.5.1 assigns separate lengths and sequences to the two messages.
+func FuzzPiggyback(f *testing.F) {
+	f.Add(false, uint32(0xffffff), uint32(1), uint32(0x12345678), byte(0))
+	f.Add(true, uint32(0), uint32(0x7fffff), uint32(1), byte(15))
+	f.Fuzz(func(t *testing.T, bearer bool, seq, second, teid uint32, priority byte) {
+		firstType, nextType := message.MsgTypeCreateSessionResponse, message.MsgTypeCreateBearerRequest
+		if bearer {
+			firstType, nextType = message.MsgTypeCreateBearerResponse, message.MsgTypeModifyBearerRequest
+		}
+		first := message.NewHeader(0x48, firstType, teid, seq&0xffffff, []byte{2, 0, 2, 0, 16, 0})
+		first.Piggybacked = message.NewGeneric(nextType, teid, second&0xffffff, ie.NewBearerContext(ie.NewEPSBearerID(5)))
+		if err := first.SetMessagePriority(priority & 15); err != nil {
+			t.Fatal(err)
+		}
+		wire, err := first.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := message.Parse(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := m.GetHeader()
+		if h.PiggybackError != nil || h.Piggybacked == nil || h.Piggybacked.Sequence() != second&0xffffff || h.Length != 14 || h.MessagePriority() != priority&15 {
+			t.Fatalf("pair: %v, %v", h, h.PiggybackError)
+		}
+		out := make([]byte, m.MarshalLen())
+		if err := m.MarshalTo(out); err != nil || !bytes.Equal(wire, out) {
+			t.Fatalf("pair: %x -> %x (%v)", wire, out, err)
 		}
 	})
 }

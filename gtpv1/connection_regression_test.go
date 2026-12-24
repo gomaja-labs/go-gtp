@@ -7,6 +7,7 @@ import (
 	"net"
 	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -135,21 +136,37 @@ func TestLargeDatagramDelivery(t *testing.T) {
 	}
 }
 
+// Prefer a non-default destination to test source selection. A stock
+// macOS loopback interface only has 127.0.0.1 configured.
+func wildcardDestination(t *testing.T, u *UPlaneConn) *net.UDPAddr {
+	t.Helper()
+	ip := net.IPv4(127, 0, 0, 2)
+	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
+	if errors.Is(err, syscall.EADDRNOTAVAIL) {
+		ip = net.IPv4(127, 0, 0, 1)
+	} else if err != nil {
+		t.Fatal(err)
+	} else if err := probe.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &net.UDPAddr{IP: ip, Port: u.LocalAddr().(*net.UDPAddr).Port}
+}
+
 func TestErrorIndicationWildcardDestinationAndPort(t *testing.T) {
 	requireDestinationAddresses(t, "udp4")
 	// TS 29.281 §§4.4.2.4, 7.3.1: notify port 2152 with the original destination address.
 	sock := listenUDP(t, "0.0.0.0", 0)
 	u := serveUDP(t, sock, nil)
-	receiver := listenUDP(t, "127.0.0.3", 2152)
-	sender := listenUDP(t, "127.0.0.3", 0)
-	dst := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: u.LocalAddr().(*net.UDPAddr).Port}
+	receiver := listenUDP(t, "127.0.0.1", 2152)
+	sender := listenUDP(t, "127.0.0.1", 0)
+	dst := wildcardDestination(t, u)
 	sendUDP(t, sender, dst, message.NewTPDU(0x12345678, []byte{0x45}))
 	m, from := readUDP(t, receiver)
 	ind, ok := m.(*message.ErrorIndication)
 	if !ok {
 		t.Fatalf("got %T", m)
 	}
-	if got := ind.GTPUPeerAddress.MustIPAddress(); got != "127.0.0.2" {
+	if got := ind.GTPUPeerAddress.MustIPAddress(); got != dst.IP.String() {
 		t.Fatalf("peer address %s", got)
 	}
 	if ind.TEIDDataI.MustTEID() != 0x12345678 || !from.IP.Equal(dst.IP) {
@@ -167,7 +184,7 @@ func TestErrorIndicationWildcardDestinationAndPort(t *testing.T) {
 func TestRequiredExtensionBeforeRelay(t *testing.T) {
 	sock := listenUDP(t, "127.0.0.1", 0)
 	u := serveUDP(t, sock, nil)
-	receiver := listenUDP(t, "127.0.0.4", 2152)
+	receiver := listenUDP(t, "127.0.0.1", 2152)
 	relay := listenUDP(t, "127.0.0.1", 0)
 	if err := u.RelayTo(u, 1, 2, relay.LocalAddr()); err != nil {
 		t.Fatal(err)
@@ -195,7 +212,7 @@ func TestEchoWildcardSourceAndSequence(t *testing.T) {
 	sock := listenUDP(t, "0.0.0.0", 0)
 	u := serveUDP(t, sock, nil)
 	sender := listenUDP(t, "127.0.0.1", 0)
-	dst := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: u.LocalAddr().(*net.UDPAddr).Port}
+	dst := wildcardDestination(t, u)
 	sendUDP(t, sender, dst, message.NewEchoRequest(0x1234))
 	m, from := readUDP(t, sender)
 	res, ok := m.(*message.EchoResponse)

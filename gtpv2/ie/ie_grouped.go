@@ -4,7 +4,7 @@
 
 package ie
 
-import "sync"
+import "sync/atomic"
 
 // NewGroupedIE creates a new IE with the given IEs.
 //
@@ -24,66 +24,63 @@ func NewGroupedIE(itype uint8, ies ...*IE) *IE {
 	return i
 }
 
-// We're using map to avoid iterating over a list.
-// The value `true` is not actually used.
-// TODO: consider using a slice with utils in slices package introduced in Go 1.21.
-var (
-	mu                  sync.RWMutex
-	defaultGroupedIEMap = map[uint8]bool{
-		BearerContext:              true,
-		PDNConnection:              true,
-		OverloadControlInformation: true,
-		LoadControlInformation:     true,
-		RemoteUEContext:            true,
-		SCEFPDNConnection:          true,
-		V2XContext:                 true,
-		PC5QoSParameters:           true,
-		PGWChangeInfo:              true, // TS 29.274 §8.145.
-	}
-	isGroupedFun = func(t uint8) bool {
-		mu.RLock()
-		defer mu.RUnlock()
-		_, ok := defaultGroupedIEMap[t]
-		return ok
-	}
-)
+// Type is one octet. Publish immutable snapshots so parsing and sizing
+// need no locks, including when a custom classifier calls back into this package.
+type groupRules struct {
+	types  [256]bool
+	custom func(uint8) bool
+}
 
-// SetIsGroupedFun sets a function to check if an IE is of grouped type or not.
+var groups atomic.Pointer[groupRules]
+
+func init() {
+	// TS 29.274 §§8.28, 8.39, 8.111–112, 8.122, 8.126, 8.139–140, 8.145.
+	groups.Store(&groupRules{types: [256]bool{
+		BearerContext: true, PDNConnection: true,
+		OverloadControlInformation: true, LoadControlInformation: true,
+		RemoteUEContext: true, SCEFPDNConnection: true,
+		V2XContext: true, PC5QoSParameters: true, PGWChangeInfo: true,
+	}})
+}
+
+func updateGroups(update func(*groupRules)) {
+	for {
+		current := groups.Load()
+		next := *current
+		update(&next)
+		if groups.CompareAndSwap(current, &next) {
+			return
+		}
+	}
+}
+
+// SetIsGroupedFun replaces the grouped type test. A nil callback disables grouping.
 func SetIsGroupedFun(fun func(t uint8) bool) {
-	mu.Lock()
-	defer mu.Unlock()
-	isGroupedFun = fun
-}
-
-// AddGroupedIEType adds IE type(s) to the defaultGroupedIEMap.
-// This is useful when you want to add new IE types to the defaultGroupedIEMap.
-//
-// See also SetIsGroupedFun().
-func AddGroupedIEType(ts ...uint8) {
-	mu.Lock()
-	defer mu.Unlock()
-	for _, t := range ts {
-		defaultGroupedIEMap[t] = true
+	if fun == nil {
+		fun = func(uint8) bool { return false }
 	}
+	updateGroups(func(r *groupRules) { r.custom = fun })
 }
 
-// IsGrouped reports whether an IE is grouped type or not.
-//
-// By default, this package determines if an IE is grouped type or not by checking
-// if the IE type is in the defaultGroupedIEMap.
-// You can change this entire behavior by calling SetIsGroupedFun(), or you can add
-// new IE types to the defaultGroupedIEMap by calling AddGroupedIEType().
+// AddGroupedIEType adds types to the default classifier.
+func AddGroupedIEType(ts ...uint8) {
+	updateGroups(func(r *groupRules) {
+		for _, t := range ts {
+			r.types[t] = true
+		}
+	})
+}
+
+// IsGrouped reports whether this IE has a grouped type.
 func (i *IE) IsGrouped() bool {
 	if i == nil {
 		return false
 	}
-	mu.RLock()
-	fun := isGroupedFun
-	mu.RUnlock()
-	if fun == nil {
-		return false
+	r := groups.Load()
+	if r.custom != nil {
+		return r.custom(i.Type)
 	}
-	return fun(i.Type)
+	return r.types[i.Type]
 }
 
 // Add adds variable number of IEs to a grouped IE and update length of it.

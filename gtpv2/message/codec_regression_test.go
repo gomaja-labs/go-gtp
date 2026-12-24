@@ -72,6 +72,10 @@ func codecIE(typ, ins uint8) *ie.IE {
 		i = ie.NewCause(16, 0, 0, 0, nil)
 	case ie.RATType:
 		i = ie.NewRATType(6)
+	case ie.PDNType:
+		i = ie.NewPDNType(1)
+	case ie.PDNAddressAllocation:
+		i = ie.NewPDNAddressAllocation("192.0.2.1")
 	case ie.FullyQualifiedTEID:
 		i = ie.NewFullyQualifiedTEID(0, 1, "192.0.2.1", "")
 	case ie.AccessPointName:

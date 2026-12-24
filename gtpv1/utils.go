@@ -21,8 +21,8 @@ func EncapsulateWithExtensionHeader(teid uint32, payload []byte, extHdrs ...*mes
 
 // Decapsulate decapsulates given bytes and returns TEID and Payload.
 func Decapsulate(b []byte) (uint32, []byte, error) {
-	header, err := message.ParseHeader(b)
-	if err != nil {
+	var header message.Header
+	if err := header.UnmarshalBinary(b); err != nil {
 		return 0, nil, err
 	}
 
@@ -36,8 +36,8 @@ func Decapsulate(b []byte) (uint32, []byte, error) {
 // Payload, and Extension Headers.
 // It is always safe to use this even if there may be no Extension Headers.
 func DecapsulateWithExtensionHeader(b []byte) (uint32, []byte, []*message.ExtensionHeader, error) {
-	h, err := message.ParseHeader(b)
-	if err != nil {
+	var h message.Header
+	if err := h.UnmarshalBinary(b); err != nil {
 		return 0, nil, nil, err
 	}
 

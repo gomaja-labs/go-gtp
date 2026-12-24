@@ -110,6 +110,9 @@ func (c *CreateSessionRequest) MarshalTo(b []byte) error {
 	if c == nil || c.Header == nil {
 		return ErrNilMessage
 	}
+	if err := c.checkPDNType(); err != nil {
+		return err
+	}
 	return c.Header.marshalTo(b, MsgTypeCreateSessionRequest, c.marshalPlan(b), c.marshalIEs)
 }
 
@@ -562,7 +565,30 @@ func (c *CreateSessionRequest) UnmarshalBinary(b []byte) error {
 	if err != nil {
 		return err
 	}
-	return addDecodedIEs(h, decodedIEs, c.addIE)
+	if err := addDecodedIEs(h, decodedIEs, c.addIE); err != nil {
+		return err
+	}
+	return c.checkPDNType()
+}
+
+// TS 29.274 Table 7.2.1-1 (PAA), §§7.7.8, 8.14 and 8.34: when
+// both IEs are supplied, PAA must describe the requested PDN type.
+func (c *CreateSessionRequest) checkPDNType() error {
+	if c.PAA == nil || c.PDNType == nil {
+		return nil
+	}
+	requested, err := c.PDNType.PDNType()
+	if err != nil {
+		return offendingIE(c.PDNType, err, false)
+	}
+	address, err := ie.ParsePDNAddressAllocationFields(c.PAA.Payload)
+	if err != nil {
+		return offendingIE(c.PAA, err, false)
+	}
+	if address.PDNType != requested {
+		return offendingIE(c.PAA, ie.ErrMalformed, false)
+	}
+	return nil
 }
 
 // MarshalLen returns the serial length in int.

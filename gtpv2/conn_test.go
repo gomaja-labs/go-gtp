@@ -18,100 +18,83 @@ import (
 )
 
 func setup(ctx context.Context, doneCh chan struct{}) (cliConn, srvConn *gtpv2.Conn, err error) {
-	cliAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1"+gtpv2.GTPCPort)
-	if err != nil {
-		return nil, nil, err
-	}
-	srvAddr, err := net.ResolveUDPAddr("udp", "127.0.0.2"+gtpv2.GTPCPort)
-	if err != nil {
-		return nil, nil, err
-	}
+	// Ephemeral ports also work on systems without secondary loopback aliases.
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	srvConn = gtpv2.NewConn(addr, gtpv2.IFTypeS11S4SGWGTPC, 0)
+	srvConn.AddHandler(
+		message.MsgTypeCreateSessionRequest,
+		func(c *gtpv2.Conn, cliAddr net.Addr, msg message.Message) error {
 
-	srvCreated := make(chan struct{})
+			csReq := msg.(*message.CreateSessionRequest)
+			session := gtpv2.NewSession(cliAddr, &gtpv2.Subscriber{Location: &gtpv2.Location{}})
+
+			var otei uint32
+			if imsiIE := csReq.IMSI; imsiIE != nil {
+				imsi, err := imsiIE.IMSI()
+				if err != nil {
+					return err
+				}
+				if imsi != "123451234567890" {
+					return fmt.Errorf("unexpected IMSI: %s", imsi)
+				}
+				session.IMSI = imsi
+			} else {
+				return &gtpv2.RequiredIEMissingError{Type: ie.IMSI}
+			}
+
+			if fteidcIE := csReq.SenderFTEIDC; fteidcIE != nil {
+				ip, err := fteidcIE.IPAddress()
+				if err != nil {
+					return err
+				}
+				if ip != "127.0.0.1" {
+					return fmt.Errorf("unexpected IP in F-TEID: %s", ip)
+				}
+
+				ifType, err := fteidcIE.InterfaceType()
+				if err != nil {
+					return err
+				}
+				otei, err = fteidcIE.TEID()
+				if err != nil {
+					return err
+				}
+				session.AddTEID(ifType, otei)
+			} else {
+				return &gtpv2.RequiredIEMissingError{Type: ie.IMSI}
+			}
+
+			fTEID := srvConn.NewSenderFTEID(addr.IP.String(), "")
+			srvConn.RegisterSession(fTEID.MustTEID(), session)
+			csRsp := message.NewCreateSessionResponse(
+				otei, msg.Sequence(), ie.NewCause(gtpv2.CauseRequestAccepted, 0, 0, 0, nil), fTEID,
+				ie.NewBearerContext(ie.NewEPSBearerID(5), ie.NewCause(gtpv2.CauseRequestAccepted, 0, 0, 0, nil)),
+			)
+			if err := c.RespondTo(cliAddr, csReq, csRsp); err != nil {
+				return err
+			}
+
+			if err := session.Activate(); err != nil {
+				return err
+			}
+			doneCh <- struct{}{}
+			return nil
+		},
+	)
+
+	if err := srvConn.Listen(ctx); err != nil {
+		return nil, nil, err
+	}
 	go func() {
-		srvConn = gtpv2.NewConn(srvAddr, gtpv2.IFTypeS11S4SGWGTPC, 0)
-		srvConn.AddHandler(
-			message.MsgTypeCreateSessionRequest,
-			func(c *gtpv2.Conn, cliAddr net.Addr, msg message.Message) error {
-
-				csReq := msg.(*message.CreateSessionRequest)
-				session := gtpv2.NewSession(cliAddr, &gtpv2.Subscriber{Location: &gtpv2.Location{}})
-
-				var otei uint32
-				if imsiIE := csReq.IMSI; imsiIE != nil {
-					imsi, err := imsiIE.IMSI()
-					if err != nil {
-						return err
-					}
-					if imsi != "123451234567890" {
-						return fmt.Errorf("unexpected IMSI: %s", imsi)
-					}
-					session.IMSI = imsi
-				} else {
-					return &gtpv2.RequiredIEMissingError{Type: ie.IMSI}
-				}
-
-				if fteidcIE := csReq.SenderFTEIDC; fteidcIE != nil {
-					ip, err := fteidcIE.IPAddress()
-					if err != nil {
-						return err
-					}
-					if ip != "127.0.0.1" {
-						return fmt.Errorf("unexpected IP in F-TEID: %s", ip)
-					}
-
-					ifType, err := fteidcIE.InterfaceType()
-					if err != nil {
-						return err
-					}
-					otei, err = fteidcIE.TEID()
-					if err != nil {
-						return err
-					}
-					session.AddTEID(ifType, otei)
-				} else {
-					return &gtpv2.RequiredIEMissingError{Type: ie.IMSI}
-				}
-
-				fTEID := srvConn.NewSenderFTEID("127.0.0.2", "")
-				srvConn.RegisterSession(fTEID.MustTEID(), session)
-				csRsp := message.NewCreateSessionResponse(
-					otei, msg.Sequence(), ie.NewCause(gtpv2.CauseRequestAccepted, 0, 0, 0, nil), fTEID,
-					ie.NewBearerContext(ie.NewEPSBearerID(5), ie.NewCause(gtpv2.CauseRequestAccepted, 0, 0, 0, nil)),
-				)
-				if err := c.RespondTo(cliAddr, csReq, csRsp); err != nil {
-					return err
-				}
-
-				if err := session.Activate(); err != nil {
-					return err
-				}
-				doneCh <- struct{}{}
-				return nil
-			},
-		)
-
-		if err := srvConn.Listen(ctx); err != nil {
-			log.Println(err)
-			return
-		}
-		srvCreated <- struct{}{}
 		if err := srvConn.Serve(ctx); err != nil {
 			log.Println(err)
-			return
 		}
 	}()
-
-	select {
-	case <-srvCreated:
-	case <-time.After(2 * time.Second):
-		fmt.Println("Timeout waiting for server creation")
-	}
-	cliConn, err = gtpv2.Dial(ctx, cliAddr, srvAddr, gtpv2.IFTypeS11MMEGTPC, 0)
+	cliConn, err = gtpv2.Dial(ctx, addr, srvConn.LocalAddr(), gtpv2.IFTypeS11MMEGTPC, 0)
 	if err != nil {
+		_ = srvConn.Close()
 		return nil, nil, err
 	}
-
 	return cliConn, srvConn, nil
 }
 
@@ -135,7 +118,7 @@ func TestCreateSession(t *testing.T) {
 	cliConn.AddHandler(
 		message.MsgTypeCreateSessionResponse,
 		func(c *gtpv2.Conn, srvAddr net.Addr, msg message.Message) error {
-			if srvAddr.String() != "127.0.0.2"+gtpv2.GTPCPort {
+			if srvAddr.String() != srvConn.LocalAddr().String() {
 				t.Errorf("invalid server address: %s", srvAddr)
 			}
 			if msg.Sequence() != cliConn.SequenceNumber() {
@@ -182,7 +165,7 @@ func TestCreateSession(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if ip != "127.0.0.2" {
+				if ip != srvConn.LocalAddr().(*net.UDPAddr).IP.String() {
 					return fmt.Errorf("unexpected IP in F-TEID: %s", ip)
 				}
 			} else {

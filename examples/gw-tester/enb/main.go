@@ -2,6 +2,8 @@
 // Use of this source code is governed by a MIT-style license that can be
 // found in the LICENSE file.
 
+//go:build linux
+
 // Command enb works as pseudo eNB that forwards packets through GTPv1 tunnel.
 package main
 

@@ -9,8 +9,11 @@ addresses come from YAML configuration rather than DNS or address allocation.
 ## Build and run
 
 Use Go 1.26 or newer. These programs belong to the separate [examples
-module](../go.mod), which builds against the library in this checkout. From
-`examples/`, run `go build ./...` and `go vet ./...`.
+module](../go.mod), which builds against the library in this checkout.
+The eNB, S-GW and P-GW commands use Linux netlink for routes and tunnels.
+Build and test all nodes on Linux from `examples/` with `go build ./...`,
+`go test ./...` and `go vet ./...`. Other platforms build the portable
+examples and MME only.
 
 For the automated attachment check, run `./gw-tester/e2e.sh` from `examples/` on
 Linux. It requires Bash, Go, curl, awk and root access (it invokes sudo when

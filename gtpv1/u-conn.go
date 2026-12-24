@@ -507,27 +507,30 @@ func (u *UPlaneConn) serveLoop(ctx context.Context) error {
 			relay = u.relayMap[binary.BigEndian.Uint32(raw[4:8])]
 			u.mu.Unlock()
 		}
-		if relay == nil {
-			raw = append([]byte(nil), raw...)
-		}
-		// Validate the entire frame before forwarding (TS 29.281 §§5.1, 9.1).
-		msg, err := message.Parse(raw)
-		if err != nil {
-			logf("error parsing GTP: %v", err)
-			continue
-		}
-		if handled, err := u.checkExtensionsForRole(raddr, msg, dst, relay != nil); handled {
-			if err != nil {
-				logf("extension notification: %v", err)
-			}
-			continue
-		}
 		if relay != nil {
-			raw = relayExtensions(raw, msg.GetHeader())
+			// The type was checked above. Validate the complete G-PDU
+			// before rewriting it (TS 29.281 §§5.1, 5.2 and 9.1).
+			var h message.Header
+			if err := h.UnmarshalBinary(raw); err != nil {
+				logf("error parsing GTP: %v", err)
+				continue
+			}
+			if handled, err := u.checkExtensionsForRole(raddr, &h, dst, true); handled {
+				if err != nil {
+					logf("extension notification: %v", err)
+				}
+				continue
+			}
+			raw = relayExtensions(raw, &h)
 			binary.BigEndian.PutUint32(raw[4:8], relay.teid)
 			if _, err := relay.srcConn.WriteToWithDSCPECN(raw, relay.addr, 0); err != nil {
 				logf("error relaying GTP: %v", err)
 			}
+			continue
+		}
+		msg, err := message.Parse(append([]byte(nil), raw...))
+		if err != nil {
+			logf("error parsing GTP: %v", err)
 			continue
 		}
 		// Dispatch synchronously to preserve receive order and bound resource usage.
@@ -669,6 +672,10 @@ func (u *UPlaneConn) Close() error {
 			clear(path.pending)
 		}
 		clear(u.echoPaths)
+		clear(u.relayMap)
+		if u.iteiMap != nil {
+			u.iteiMap.syncMap.Clear()
+		}
 		pc := u.pktConn
 		k := u.KernelGTP
 		u.mu.Unlock()
@@ -865,6 +872,9 @@ func (u *UPlaneConn) Restarts() uint8 {
 //
 // TODO: optimize performance...
 func (u *UPlaneConn) NewFTEID(ifType uint8, v4, v6 string) (fteidIE *v2ie.IE) {
+	if u == nil || u.iteiMap == nil {
+		return nil
+	}
 	var teid uint32
 	for try := uint32(0); try < 0xffff; try++ {
 		const logEvery = 0xff
@@ -878,7 +888,16 @@ func (u *UPlaneConn) NewFTEID(ifType uint8, v4, v6 string) (fteidIE *v2ie.IE) {
 		}
 
 		// Try to mark TEID as taken. Fails if something exists
-		if ok := u.iteiMap.tryStore(t, time.Now()); !ok {
+		u.mu.Lock()
+		select {
+		case <-u.closeCh:
+			u.mu.Unlock()
+			return nil
+		default:
+		}
+		ok := u.relayMap[t] == nil && u.iteiMap.tryStore(t, time.Now())
+		u.mu.Unlock()
+		if !ok {
 			logf("TEID-U: %#08x has already been taken, trying to generate another one...", t)
 			continue
 		}
@@ -1040,12 +1059,11 @@ func (u *UPlaneConn) handleMessageAt(senderAddr net.Addr, msg message.Message, d
 }
 
 func (u *UPlaneConn) checkExtensions(sender net.Addr, msg message.Message, dst net.IP) (bool, error) {
-	return u.checkExtensionsForRole(sender, msg, dst, false)
+	return u.checkExtensionsForRole(sender, msg.GetHeader(), dst, false)
 }
 
-func (u *UPlaneConn) checkExtensionsForRole(sender net.Addr, msg message.Message, dst net.IP, intermediate bool) (bool, error) {
+func (u *UPlaneConn) checkExtensionsForRole(sender net.Addr, header *message.Header, dst net.IP, intermediate bool) (bool, error) {
 	// TS 29.281 §5.2.1: unknown comprehension-required extensions are discarded and notified.
-	header := msg.GetHeader()
 	if header == nil {
 		return true, message.ErrInvalidLength
 	}
@@ -1064,7 +1082,7 @@ func (u *UPlaneConn) checkExtensionsForRole(sender net.Addr, msg message.Message
 		}
 		// TS 29.281 §5.2.1: only requests and G-PDUs trigger notification;
 		// all other messages with an unknown required extension are discarded.
-		if msg.MessageType() != message.MsgTypeEchoRequest && msg.MessageType() != message.MsgTypeTPDU {
+		if header.Type != message.MsgTypeEchoRequest && header.Type != message.MsgTypeTPDU {
 			return true, nil
 		}
 		addr, err := userPlaneAddr(sender)

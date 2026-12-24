@@ -42,17 +42,19 @@ type Conn struct {
 	reservedTEIDs  map[uint32]*ie.IE
 	reservedByIE   map[*ie.IE]uint32
 
-	sequenceOwners     map[uint32]int
-	transactions       map[endpoint]map[replyKey]*transaction
-	received           map[requestKey]*receivedRequest
-	replayPeers        map[string]*replayPeer
-	replayPeerOrder    list.List
-	replayWindow       time.Duration
-	retransmitInterval time.Duration
-	retransmitRetries  int
-	errorHandler       func(error)
-	serving            bool
-	localIfType        uint8
+	sequenceOwners                   map[uint32]uint8
+	pendingCount, pendingBytes       int
+	maxPendingCount, maxPendingBytes int
+	transactions                     map[endpoint]map[replyKey]*transaction
+	received                         map[requestKey]*receivedRequest
+	replayPeers                      map[string]*replayPeer
+	replayPeerOrder                  list.List
+	replayWindow                     time.Duration
+	retransmitInterval               time.Duration
+	retransmitRetries                int
+	errorHandler                     func(error)
+	serving                          bool
+	localIfType                      uint8
 
 	validationEnabled bool
 
@@ -81,7 +83,9 @@ func NewConn(laddr net.Addr, localIfType, counter uint8) *Conn {
 		sessions:           make(map[*Session]sessionRegistration),
 		reservedTEIDs:      make(map[uint32]*ie.IE),
 		reservedByIE:       make(map[*ie.IE]uint32),
-		sequenceOwners:     make(map[uint32]int),
+		sequenceOwners:     make(map[uint32]uint8),
+		maxPendingCount:    1 << 16,
+		maxPendingBytes:    64 << 20,
 		transactions:       make(map[endpoint]map[replyKey]*transaction),
 		received:           make(map[requestKey]*receivedRequest),
 		replayPeers:        make(map[string]*replayPeer),
@@ -162,9 +166,15 @@ func Dial(ctx context.Context, laddr, raddr net.Addr, localIfType, counter uint8
 	if !stop() {
 		return nil, ctx.Err()
 	}
+	// Reserve the reader before publishing c. A concurrent Serve must
+	// never acquire the socket ahead of the dialer's goroutine.
+	c.mu.Lock()
+	c.serving = true
+	pc := c.pktConn
+	c.mu.Unlock()
 	success = true
 	go func() {
-		if serveErr := c.Serve(context.Background()); serveErr != nil {
+		if serveErr := c.serveLoop(context.Background(), pc); serveErr != nil {
 			c.reportError(serveErr)
 		}
 	}()
@@ -232,6 +242,10 @@ func (c *Conn) Serve(ctx context.Context) error {
 	c.serving = true
 	pc := c.pktConn
 	c.mu.Unlock()
+	return c.serveLoop(ctx, pc)
+}
+
+func (c *Conn) serveLoop(ctx context.Context, pc net.PacketConn) error {
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	defer func() { _ = c.Close() }()
@@ -451,7 +465,9 @@ func (c *Conn) dispatchMessage(senderAddr net.Addr, msg message.Message) (bool, 
 		}
 	}
 
-	if validationEnabled {
+	// TS 29.274 §7.1.2 NOTE: Recovery is mandatory on send, but a
+	// missing or erroneous IE must not suppress the Echo Response.
+	if validationEnabled && msg.MessageType() != message.MsgTypeEchoRequest {
 		if err := c.validateMandatory(senderAddr, msg); err != nil {
 			return false, err
 		}
@@ -622,11 +638,22 @@ func (c *Conn) ParseCreateSession(raddr net.Addr, ies ...*ie.IE) (*Session, erro
 	br := sess.GetDefaultBearer()
 	var err error
 	bearerIndex := 0
+	// TS 29.274 Tables 7.2.1-1/2 and §§7.7.9–7.7.10: apply only
+	// the first singleton for a defined (type, instance) in each scope.
+	var seen [256]bool
 	var senderIf uint8
-	haveSender := false
+	var fteids [2]bool
+	var apn string
 	for _, i := range ies {
 		if i == nil {
 			continue
+		}
+		switch i.Type {
+		case ie.IMSI, ie.MSISDN, ie.MobileEquipmentIdentity, ie.ServingNetwork, ie.AccessPointName, ie.RATType:
+			if i.Instance() != 0 || seen[i.Type] {
+				continue
+			}
+			seen[i.Type] = true
 		}
 		switch i.Type {
 		case ie.IMSI:
@@ -654,7 +681,7 @@ func (c *Conn) ParseCreateSession(raddr net.Addr, ies ...*ie.IE) (*Session, erro
 				return nil, err
 			}
 		case ie.AccessPointName:
-			br.APN, err = i.AccessPointName()
+			apn, err = i.AccessPointName()
 			if err != nil {
 				return nil, err
 			}
@@ -664,89 +691,34 @@ func (c *Conn) ParseCreateSession(raddr net.Addr, ies ...*ie.IE) (*Session, erro
 				return nil, err
 			}
 		case ie.FullyQualifiedTEID:
-			// TS 29.274 Table 7.2.1-1 and §7.7.10: the first instance
-			// zero is the sender, just as in CreateSessionRequest.addIE.
-			if i.Instance() == 0 && haveSender {
+			ins := i.Instance()
+			if ins >= 2 || fteids[ins] {
 				continue
 			}
-			it, err := i.InterfaceType()
+			f, err := i.FullyQualifiedTEID()
 			if err != nil {
 				return nil, err
 			}
-			teid, err := i.TEID()
-			if err != nil {
-				return nil, err
-			}
-			// A different instance on the same interface cannot replace
-			// the advertised sender in the session's interface index.
-			if i.Instance() == 0 {
-				senderIf, haveSender = it, true
-			} else if haveSender && it == senderIf {
+			fteids[ins] = true
+			// A PGW address cannot replace the sender on the same interface.
+			if ins == 0 {
+				senderIf = f.InterfaceType
+			} else if fteids[0] && f.InterfaceType == senderIf {
 				continue
 			}
-			sess.AddTEID(it, teid)
+			sess.AddTEID(f.InterfaceType, f.TEIDGREKey)
 
 		case ie.BearerContext:
 			switch i.Instance() {
 			case 0:
 				// TS 29.274 Table 7.2.1-2: each context describes its own bearer.
 				if bearerIndex > 0 {
-					br = NewBearer(0, sess.GetDefaultBearer().APN, &QoSProfile{})
+					br = NewBearer(0, "", nil)
 					sess.AddBearer(fmt.Sprintf("bearer-%d", bearerIndex), br)
 				}
 				bearerIndex++
-				for _, child := range i.ChildIEs {
-					if child == nil {
-						continue
-					}
-					switch child.Type {
-					case ie.EPSBearerID:
-						br.EBI, err = child.EPSBearerID()
-						if err != nil {
-							return nil, err
-						}
-					case ie.BearerQoS:
-						br.PL, err = child.PriorityLevel()
-						if err != nil {
-							return nil, err
-						}
-						br.QCI, err = child.QCILabel()
-						if err != nil {
-							return nil, err
-						}
-						br.PCI = child.HasPCI()
-						br.PVI = child.HasPVI()
-
-						br.MBRUL, err = child.MBRForUplink()
-						if err != nil {
-							return nil, err
-						}
-						br.MBRDL, err = child.MBRForDownlink()
-						if err != nil {
-							return nil, err
-						}
-						br.GBRUL, err = child.GBRForUplink()
-						if err != nil {
-							return nil, err
-						}
-						// TS 29.274 §8.15: downlink GBR is distinct from uplink GBR.
-						br.GBRDL, err = child.GBRForDownlink()
-						if err != nil {
-							return nil, err
-						}
-					case ie.FullyQualifiedTEID:
-						it, err := child.InterfaceType()
-						if err != nil {
-							return nil, err
-						}
-						teid, err := child.TEID()
-						if err != nil {
-							return nil, err
-						}
-						br.AddTEID(it, teid)
-					default:
-						br.AdditionalIEs = append(br.AdditionalIEs, child)
-					}
+				if err := parseCreatedBearer(br, i); err != nil {
+					return nil, err
 				}
 			case 1:
 				sess.AdditionalIEs = append(sess.AdditionalIEs, i)
@@ -755,21 +727,66 @@ func (c *Conn) ParseCreateSession(raddr net.Addr, ies ...*ie.IE) (*Session, erro
 			sess.AdditionalIEs = append(sess.AdditionalIEs, i)
 		}
 	}
-	for _, bearer := range sess.Bearers() {
-		for _, i := range ies {
-			if i != nil && i.Type == ie.AccessPointName {
-				bearer.APN, err = i.AccessPointName()
-				if err != nil {
-					return nil, err
-				}
-				break
-			}
-		}
+	// APN can follow the contexts. The session is still private here.
+	for _, bearer := range sess.bearers {
+		bearer.APN = apn
 	}
 	if teid, e := sess.GetTEID(c.localIfType); e == nil {
 		c.RegisterSession(teid, sess)
 	}
 	return sess, nil
+}
+
+// TS 29.274 Table 7.2.1-2: instance zero for EBI and QoS, and
+// eight distinct F-TEID roles. Each repeated context has its own scope.
+func parseCreatedBearer(br *Bearer, group *ie.IE) error {
+	children, err := group.BearerContext()
+	if err != nil {
+		return err
+	}
+	var ebi, qos bool
+	var fteids [8]bool
+	for _, child := range children {
+		ins := child.Instance()
+		switch child.Type {
+		case ie.EPSBearerID:
+			if ins != 0 || ebi {
+				continue
+			}
+			ebi = true
+			br.EBI, err = child.EPSBearerID()
+			if err != nil {
+				return err
+			}
+		case ie.BearerQoS:
+			if ins != 0 || qos {
+				continue
+			}
+			qos = true
+			f, err := child.BearerQoS()
+			if err != nil {
+				return err
+			}
+			// TS 29.274 §8.15: ARP is embedded in the first QoS octet.
+			br.PL, br.QCI = f.ARP>>2&15, f.QCI
+			br.PCI, br.PVI = f.ARP&0x40 != 0, f.ARP&1 != 0
+			br.MBRUL, br.MBRDL = f.MaximumBitRateForUplink, f.MaximumBitRateForDownlink
+			br.GBRUL, br.GBRDL = f.GuaranteedBitRateForUplink, f.GuaranteedBitRateForDownlink
+		case ie.FullyQualifiedTEID:
+			if ins >= 8 || fteids[ins] {
+				continue
+			}
+			fteids[ins] = true
+			f, err := child.FullyQualifiedTEID()
+			if err != nil {
+				return err
+			}
+			br.AddTEID(f.InterfaceType, f.TEIDGREKey)
+		default:
+			br.AdditionalIEs = append(br.AdditionalIEs, child)
+		}
+	}
+	return nil
 }
 
 // CreateSession sends a CreateSessionRequest and stores information given with IE

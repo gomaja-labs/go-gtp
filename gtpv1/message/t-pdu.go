@@ -11,26 +11,17 @@ type TPDU struct {
 
 // NewTPDU creates a new T-PDU message.
 func NewTPDU(teid uint32, payload []byte) *TPDU {
-	t := &TPDU{Header: NewHeader(0x30, MsgTypeTPDU, teid, 0, payload)}
-
-	t.SetLength()
-	return t
+	return &TPDU{Header: NewHeader(0x30, MsgTypeTPDU, teid, 0, payload)}
 }
 
 // NewTPDUWithSequence creates a new T-PDU message with the given Sequence Number.
 func NewTPDUWithSequence(teid uint32, seq uint16, payload []byte) *TPDU {
-	t := &TPDU{Header: NewHeader(0x32, MsgTypeTPDU, teid, seq, payload)}
-
-	t.SetLength()
-	return t
+	return &TPDU{Header: NewHeader(0x32, MsgTypeTPDU, teid, seq, payload)}
 }
 
 // NewTPDUWithExtentionHeader creates a new T-PDU message with the given Extension Headers.
 func NewTPDUWithExtentionHeader(teid uint32, payload []byte, extHdrs ...*ExtensionHeader) *TPDU {
-	t := &TPDU{Header: NewHeaderWithExtensionHeaders(0x34, MsgTypeTPDU, teid, 0, payload, extHdrs...)}
-
-	t.SetLength()
-	return t
+	return &TPDU{Header: NewHeaderWithExtensionHeaders(0x34, MsgTypeTPDU, teid, 0, payload, extHdrs...)}
 }
 
 // Marshal returns the byte sequence generated from a TPDU.
@@ -51,12 +42,13 @@ func (t *TPDU) MarshalTo(b []byte) error {
 	if t == nil || t.Header == nil {
 		return ErrInvalidLength
 	}
-	if len(b) < t.MarshalLen() {
+	n := t.Header.MarshalLen()
+	if len(b) < n {
 		return ErrTooShortToMarshal
 	}
-
-	t.Header.SetLength()
-	return t.Header.MarshalTo(b)
+	// TS 29.281 §5.1: Length excludes the mandatory eight octets.
+	t.Header.Length = uint16(n - 8)
+	return t.Header.marshalTo(b, n)
 }
 
 // ParseTPDU decodes a given byte sequence as a TPDU.

@@ -36,6 +36,7 @@ type replyKey struct {
 }
 
 type transaction struct {
+	initial  bool
 	endpoint endpoint
 	seq      uint32
 	typ      uint8
@@ -72,6 +73,27 @@ const (
 	maxReplayRequestsPerPeer = 64
 )
 
+// ErrTransactionLimit indicates that starting an exchange would exceed
+// the configured limit on live transactions or retained retransmission bytes.
+var ErrTransactionLimit = errors.New("GTP transaction limit reached")
+
+// SetTransactionLimits bounds outstanding exchanges and their combined
+// retransmission payloads. Defaults are 65536 exchanges and 64 MiB per Conn.
+// Lower limits affect admission only. A command with several possible replies
+// counts once. Keep at least one free sequence in the 23-bit request space.
+func (c *Conn) SetTransactionLimits(count, bytes int) error {
+	if c == nil {
+		return net.ErrClosed
+	}
+	if count < 1 || count >= 1<<23 || bytes < 1 {
+		return errors.New("invalid GTP transaction limits")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.maxPendingCount, c.maxPendingBytes = count, bytes
+	return nil
+}
+
 // SetReplayWindow sets retention for future incoming requests, independently of
 // local retry settings. Configure it to cover the longest peer retry window
 // (TS 29.274 §7.6 permits per-procedure timers). The default is three minutes.
@@ -107,10 +129,8 @@ func (c *Conn) SendRawTo(payload []byte, addr net.Addr) error {
 	if err := msg.GetHeader().PiggybackError; err != nil {
 		return err
 	}
-	if isCommand(msg.MessageType()) && msg.Sequence()&0x800000 == 0 {
-		return message.ErrInvalidSequence
-	}
-	return c.sendReliable(msg, payload, addr)
+	// Retries outlive the caller's buffer. Typed senders already own their wire image.
+	return c.sendReliable(msg, append([]byte(nil), payload...), addr)
 }
 
 // TransactionError reports a failed or invalid exchange to the application.
@@ -233,6 +253,7 @@ var replyTypes = func() [256]bool {
 
 func isReply(typ uint8) bool { return replyTypes[typ] }
 
+// sendReliable takes ownership of payload for the lifetime of the transaction.
 func (c *Conn) sendReliable(msg message.Message, payload []byte, addr net.Addr) error {
 	if addr == nil {
 		return errors.New("nil peer address")
@@ -240,7 +261,8 @@ func (c *Conn) sendReliable(msg message.Message, payload []byte, addr net.Addr) 
 	// TS 29.274 §§5.5.1, 7.6: both permitted piggyback pairs start with
 	// a response. Only the secondary request expects a reply, and its retry
 	// must include the complete original datagram.
-	if piggy := msg.GetHeader().Piggybacked; piggy != nil {
+	piggy := msg.GetHeader().Piggybacked
+	if piggy != nil {
 		msg = piggy
 	}
 	expected := replies[msg.MessageType()]
@@ -249,13 +271,24 @@ func (c *Conn) sendReliable(msg message.Message, payload []byte, addr net.Addr) 
 		_, err := c.WriteTo(payload, addr)
 		return err
 	}
+	// TS 29.274 §7.6: a high-bit bearer request can be triggered
+	// by a command, but a piggybacked request is always initial.
+	typ := msg.MessageType()
+	commandBit := msg.Sequence()&0x800000 != 0
+	triggered := typ == message.MsgTypeContextResponse ||
+		piggy == nil && commandBit && (typ == message.MsgTypeCreateBearerRequest ||
+			typ == message.MsgTypeUpdateBearerRequest || typ == message.MsgTypeDeleteBearerRequest)
+	if !triggered && commandBit != isCommand(typ) {
+		return message.ErrInvalidSequence
+	}
 	tx := &transaction{
+		initial:  !triggered,
 		endpoint: endpointOf(addr),
 		seq:      msg.Sequence(),
 		typ:      msg.MessageType(),
 		peer:     copyAddr(addr),
 		expected: expected,
-		payload:  append([]byte(nil), payload...),
+		payload:  payload,
 	}
 	// A loopback reply can arrive before WriteTo returns.
 	if err := c.registerTransaction(tx); err != nil {
@@ -266,6 +299,12 @@ func (c *Conn) sendReliable(msg message.Message, payload []byte, addr net.Addr) 
 	return err
 }
 
+// TS 29.274 §7.6: track independent request and command bits under
+// one 23-bit key so IncSequence checks both spaces in a single lookup.
+func sequenceSlot(seq uint32) (key uint32, bit uint8) {
+	return seq & 0x7fffff, 1 << (seq >> 23)
+}
+
 func (c *Conn) registerTransaction(tx *transaction) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -273,6 +312,15 @@ func (c *Conn) registerTransaction(tx *transaction) error {
 	case <-c.closeCh:
 		return net.ErrClosed
 	default:
+	}
+	if c.pendingCount >= c.maxPendingCount || len(tx.payload) > c.maxPendingBytes-c.pendingBytes {
+		return ErrTransactionLimit
+	}
+	// TS 29.274 §7.6: an initial sequence belongs to the local UDP
+	// endpoint, even if a different peer or reply type is expected.
+	key, bit := sequenceSlot(tx.seq)
+	if tx.initial && c.sequenceOwners[key]&bit != 0 {
+		return errors.New("initial sequence already outstanding")
 	}
 	// Index each possible reply. A command can have several outcomes, but
 	// only one of them can complete the transaction (TS 29.274 §7.6).
@@ -290,7 +338,11 @@ func (c *Conn) registerTransaction(tx *transaction) error {
 	for _, typ := range tx.expected {
 		pending[replyKey{tx.seq, typ}] = tx
 	}
-	c.sequenceOwners[tx.seq&0x7fffff]++
+	if tx.initial {
+		c.sequenceOwners[key] |= bit
+	}
+	c.pendingCount++
+	c.pendingBytes += len(tx.payload)
 	return nil
 }
 
@@ -311,11 +363,16 @@ func (c *Conn) removeTransactionLocked(tx *transaction) {
 	if len(pending) == 0 {
 		delete(c.transactions, tx.endpoint)
 	}
-	seq := tx.seq & 0x7fffff
-	c.sequenceOwners[seq]--
-	if c.sequenceOwners[seq] == 0 {
-		delete(c.sequenceOwners, seq)
+	if tx.initial {
+		key, bit := sequenceSlot(tx.seq)
+		if remaining := c.sequenceOwners[key] &^ bit; remaining != 0 {
+			c.sequenceOwners[key] = remaining
+		} else {
+			delete(c.sequenceOwners, key)
+		}
 	}
+	c.pendingCount--
+	c.pendingBytes -= len(tx.payload)
 }
 
 // TS 29.274 §7.6: start T3-RESPONSE only after transmission. A reply,
@@ -427,12 +484,27 @@ func (c *Conn) isDuplicateOrUnmatched(peer net.Addr, msg message.Message) bool {
 	typ := msg.MessageType()
 	var key requestKey
 	c.mu.Lock()
+	select {
+	case <-c.closeCh:
+		c.mu.Unlock()
+		return true
+	default:
+	}
 	var p *replayPeer
-	if len(replies[typ]) != 0 {
+	if len(replies[typ]) != 0 && (typ != message.MsgTypeContextResponse || !rejectionCause(msg)) {
 		key = requestKey{peer.String(), msg.Sequence(), typ}
-		p = c.replayPeerLocked(peer, time.Now())
+		// TS 29.274 §7.6: an unmatched Context Response must not
+		// evict a valid request. An answered duplicate still needs its ACK.
+		now := time.Now()
+		if isReply(typ) && c.transactions[endpointOf(peer)][replyKey{msg.Sequence(), typ}] == nil {
+			if prev := c.received[key]; prev == nil || !now.Before(prev.expires) {
+				c.mu.Unlock()
+				return true
+			}
+		}
+		p = c.replayPeerLocked(peer, now)
 		if prev := c.received[key]; prev != nil {
-			payload := append([]byte(nil), prev.payload...)
+			payload := prev.payload
 			c.mu.Unlock()
 			if len(payload) != 0 {
 				if _, err := c.WriteTo(payload, peer); err != nil {
@@ -505,10 +577,20 @@ func (c *Conn) acceptedPrimary(peer net.Addr, msg message.Message, remember bool
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	p := c.replayPeerLocked(peer, time.Now())
+	select {
+	case <-c.closeCh:
+		return false
+	default:
+	}
 	key := requestKey{peer.String(), msg.Sequence(), msg.MessageType()}
+	now := time.Now()
+	if !remember {
+		r := c.received[key]
+		return r != nil && r.acceptedPrimary && now.Before(r.expires)
+	}
+	p := c.replayPeerLocked(peer, now)
 	r := c.received[key]
-	if remember && r == nil {
+	if r == nil {
 		if p.requests.Len() == maxReplayRequestsPerPeer {
 			if p.answered.Len() == 0 {
 				return false

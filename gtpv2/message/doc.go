@@ -2,7 +2,7 @@
 // Use of this source code is governed by a MIT-style license that can be
 // found in the LICENSE file.
 
-// Package message encodes and decodes GTPv2-C messages using TS 29.274 V20.0.0.
+// Package message encodes and decodes GTPv2-C messages using TS 29.274 V20.1.0.
 //
 // Framing errors (a truncated header or an IE crossing its container) reject
 // the message. Erroneous optional or unexpected IEs with intact framing are

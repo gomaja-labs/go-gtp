@@ -5,6 +5,8 @@
 package ie_test
 
 import (
+	"bytes"
+	"encoding/binary"
 	"testing"
 
 	"github.com/gomaja-labs/go-gtp/gtpv2/ie"
@@ -98,6 +100,44 @@ func FuzzParse(f *testing.F) {
 			testIE(t, v)
 			for _, cie := range v.ChildIEs {
 				testIE(t, cie)
+			}
+		}
+	})
+}
+
+// Keep outer TLIV lengths consistent so mutations reach the innermost IE.
+// Lossless replay must retain even unknown children and spare bits (TS 29.274 §8.2.1).
+func FuzzGroupedRoundTrip(f *testing.F) {
+	f.Add(byte(127), []byte{73, 0, 1, 0, 5})
+	f.Add(byte(1), []byte{93, 0, 2, 0xf1, 1, 2})
+	f.Fuzz(func(t *testing.T, depth byte, inner []byte) {
+		if len(inner) > 4096 {
+			return
+		}
+		n := 4 * (int(depth) + 1)
+		wire := make([]byte, n+len(inner))
+		copy(wire[n:], inner)
+		for off := 0; off < n; off += 4 {
+			wire[off] = ie.BearerContext
+			binary.BigEndian.PutUint16(wire[off+1:], uint16(len(wire)-off-4))
+			wire[off+3] = byte(off/4) & 15
+		}
+		i, err := ie.Parse(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make([]byte, i.MarshalLen())
+		if err := i.MarshalToLossless(out); err != nil || !bytes.Equal(wire, out) {
+			t.Fatalf("depth %d: lossless replay failed: %v", depth, err)
+		}
+		if err := i.MarshalTo(out); err == nil {
+			decoded, err := ie.Parse(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := decoded.Marshal()
+			if err != nil || !bytes.Equal(out, again) {
+				t.Fatalf("depth %d: unstable encoding: %v", depth, err)
 			}
 		}
 	})
